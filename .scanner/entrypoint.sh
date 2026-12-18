@@ -190,7 +190,10 @@ ADVISORY_PATHS="${ADVISORY_PATHS-(^|/)(tests?|testing|testdata|fuzz|fuzzing|exam
 VULTURE_MIN_CONFIDENCE="${VULTURE_MIN_CONFIDENCE:-60}"
 # libtiff (147 C files, 8 CPUs): depth 2 takes 11 s and 0.8 GB, depth 3 60 s and 2.4 GB, depth 5 does not finish.
 OPENGREP_INTERFILE_DEPTH="${OPENGREP_INTERFILE_DEPTH:-2}"
-OPENGREP_TIMEOUT="${OPENGREP_TIMEOUT:-600}"
+# ImageMagick (265 C files) does not finish in 300 s even with depth 1 and takes up to 12 GB; file by file it needs 18 s.
+# The limit is set here and not with --interfile-timeout or --max-memory: with those Opengrep exits with 0, reports
+# nothing about it and loses the findings inside single files as well.
+OPENGREP_TIMEOUT="${OPENGREP_TIMEOUT:-120}"
 SHELLCHECK_SEVERITY="${SHELLCHECK_SEVERITY:-info}"
 
 CLANG_TIDY_MAX_MEM_MB="${CLANG_TIDY_MAX_MEM_MB:-0}"
