@@ -161,8 +161,10 @@ header is analyzed through the files that include it, directly or through other 
 ### What changed since the last full scan
 
 With `--baseline DIR` (reports of an earlier full scan) the summary of a full scan lists the new and the fixed problems.
-Findings are recognized by their code, so one that only moved is neither. The package workflow keeps the last result of a
-branch in the GitHub Actions cache; GitHub deletes a cache that was not used for 7 days, the next scan then starts a new one.
+Both scans must have `scope=full` and `analysis_health=passed`. Otherwise the comparison is skipped and `result.json`
+omits the `new` and `fixed` counts. Findings are recognized by their code, so one that only moved is neither.
+The package workflow keeps the last result of a branch in the GitHub Actions cache. If the cache is unused for 7 days,
+GitHub deletes it and the next scan starts a new one.
 
 A pull request scan with the same option (the workflow passes the last full scan of the target branch) also lists
 **New in unchanged code**: findings of blocking level that the full scan did not have, for example a caller that now gets

@@ -269,6 +269,40 @@ class PolicyTest(unittest.TestCase):
         self.assertIn("**Not analyzed:** cppcheck 1", summary)
         self.assertNotIn("opengrep 2 files", summary)
 
+    def test_incomplete_scan_does_not_mark_earlier_findings_as_fixed(self):
+        base = self.ws / "base"
+        scan = ("gate", "--scope", "full", "--mode", "report")
+        self.write("cppcheck", [result("a.cpp", 2)])
+        self.run_policy(*scan)
+        shutil.copytree(self.reports, base)
+        self.write("cppcheck", [])
+        (self.reports / "health.tsv").write_text("(whole package)\tanalysis failed\n")
+        for mode, code in (("enforce", policy.EXIT_ANALYSIS), ("warn", 0)):
+            with self.subTest(mode=mode):
+                rc, summary = self.run_policy(*scan, "--baseline", str(base), "--health", mode)
+                self.assertEqual(rc, code)
+                self.assertIn("Baseline comparison skipped", summary)
+                self.assertNotIn("1 fixed", summary)
+                data = json.loads((self.reports / "result.json").read_text())
+                self.assertNotIn("fixed", data)
+                self.assertNotIn("new", data)
+
+    def test_bad_baseline_does_not_make_existing_findings_look_new(self):
+        base = self.ws / "base"
+        base.mkdir()
+        (base / "problems.json").write_text("[]")
+        self.write("cppcheck", [result("a.cpp", 2)])
+        for scope, health in (("full", "failed"), ("full", "incomplete"), ("lines", "passed")):
+            with self.subTest(scope=scope, health=health):
+                (base / "result.json").write_text(json.dumps({"scope": scope, "analysis_health": health}))
+                rc, summary = self.run_policy("gate", "--scope", "full", "--mode", "report", "--baseline", str(base))
+                self.assertEqual(rc, 0)
+                self.assertIn("Baseline comparison skipped", summary)
+                self.assertNotIn("1 new", summary)
+                data = json.loads((self.reports / "result.json").read_text())
+                self.assertNotIn("new", data)
+                self.assertNotIn("fixed", data)
+
     def test_full_scan_lists_what_changed_since_the_baseline(self):
         base = self.ws / "base"
         base.mkdir()

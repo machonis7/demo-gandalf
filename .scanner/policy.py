@@ -530,9 +530,11 @@ def changes_since(base_dir: Path, problems: List[Problem], not_analyzed: List[Tu
     Fingerprints follow the code, so a problem that only moved to another line is neither new nor fixed.
     """
     before = read_json(base_dir / "problems.json", None)
-    if before is None:
-        return [], [], []
     info = read_json(base_dir / "result.json", {})
+    if not isinstance(before, list) or not isinstance(info, dict):
+        return [], [], []
+    if info.get("scope") != "full" or info.get("analysis_health") != "passed":
+        return [], [], []
     known = {value for p in before for value in (p["fingerprint"], *p["also"])}
     current = {f.fingerprint for p in problems for f in p.findings}
     skipped = {uri for _, uri, reason in not_analyzed if not reason.endswith(ts.PARTLY_PARSED)}
@@ -753,10 +755,16 @@ def cmd_gate(args: argparse.Namespace) -> int:
     compared = False
     effects: List[Problem] = []
     if args.scope == "full":
-        if args.baseline:
-            new, fixed, changes = changes_since(Path(args.baseline), problems, not_analyzed, args.image)
+        if args.baseline and health:
+            lines += ["", "Baseline comparison skipped because this scan is incomplete."]
+        elif args.baseline:
+            base_dir = Path(args.baseline)
+            new, fixed, changes = changes_since(base_dir, problems, not_analyzed, args.image)
             compared = bool(changes)
-            lines += changes_section(new, fixed, changes, args.max_items)
+            if compared:
+                lines += changes_section(new, fixed, changes, args.max_items)
+            elif (base_dir / "problems.json").is_file():
+                lines += ["", "Baseline comparison skipped. The baseline must come from a healthy full scan."]
         lines += debt_section([p.lead for p in decided["would-block"]])
     else:
         lines += finding_section("Would block once enforced", decided["would-block"], args.max_items)
