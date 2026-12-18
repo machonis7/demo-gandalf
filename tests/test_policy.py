@@ -277,6 +277,51 @@ class PolicyTest(unittest.TestCase):
         self.assertIn("The scanner was updated in between", summary)
         self.assertEqual([json.loads((self.reports / "result.json").read_text())[k] for k in ("new", "fixed")], [1, 1])
 
+    def test_pull_request_lists_what_it_causes_in_unchanged_code(self):
+        def git(*args):
+            return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.com", *args], cwd=self.ws,
+                                  check=True, capture_output=True, text=True).stdout.strip()
+        (self.ws / "other.cpp").write_text("one();\ntwo();\nthree();\nfour();\nfive();\nsix();\nseven();\neight();\n")
+        (self.ws / ".gitignore").write_text("reports/\nbase/\n.gandalf.yml\n")
+        git("init", "-q", "-b", "main")
+        git("add", ".")
+        git("commit", "-q", "-m", "base")
+        base = self.ws / "base"
+        base.mkdir()
+        self.write("cppcheck", [result("other.cpp", 1, "old"), result("a.cpp", 4, "near")])
+        self.suppress([])
+        self.run_policy("gate", "--scope", "full", "--mode", "report", "--commit", git("rev-parse", "--short", "HEAD"), "--image", "i1")
+        for name in ("problems.json", "result.json", "not-analyzed.tsv"):
+            shutil.copy(self.reports / name, base / name)
+        git("checkout", "-q", "-b", "pr")
+        source = self.ws / "a.cpp"
+        source.write_text(source.read_text().replace("int b;\n\nint a;", "int c;\n\nint a;"))
+        git("commit", "-q", "-a", "-m", "change")
+        # in the changed line, an old finding next to it, another old one, and two the change causes elsewhere
+        self.write("cppcheck", [result("a.cpp", 3, "mine"), result("a.cpp", 4, "near"), result("other.cpp", 1, "old"),
+                                result("other.cpp", 4, "caused"), result("other.cpp", 8, "minor", "warning")])
+        self.suppress([])
+        with contextlib.redirect_stdout(io.StringIO()):
+            to_sarif.main(["filter", "--report-dir", str(self.reports), "--workspace", str(self.ws), "--diff-base", "main"])
+        scan = ("gate", "--mode", "enforce", "--diff-base", "main", "--baseline", str(base), "--image")
+        rc, summary = self.run_policy(*scan, "i1")
+        self.assertIn("### New in unchanged code (1)", summary)
+        self.assertIn("- `other.cpp:4` **cppcheck/caused**", summary)
+        self.assertEqual(json.loads((self.reports / "result.json").read_text())["new_in_unchanged_code"], ["cppcheck/caused"])
+        self.assertEqual([p["rule"] for p in json.loads((self.reports / "problems.json").read_text())], ["cppcheck/mine"])
+        # nothing to say after a scanner update, or when the earlier scan could not analyze the file
+        self.assertNotIn("New in unchanged code", self.run_policy(*scan, "i2")[1])
+        (base / "not-analyzed.tsv").write_text("cppcheck\tother.cpp\ttimeout\n")
+        self.assertNotIn("New in unchanged code", self.run_policy(*scan, "i1")[1])
+        (base / "not-analyzed.tsv").write_text("")
+        # the target branch changed the file after that scan
+        git("checkout", "-q", "main")
+        (self.ws / "other.cpp").write_text((self.ws / "other.cpp").read_text() + "nine();\n")
+        git("commit", "-q", "-a", "-m", "main goes on")
+        git("checkout", "-q", "pr")
+        git("rebase", "-q", "main")
+        self.assertNotIn("New in unchanged code", self.run_policy(*scan, "i1")[1])
+
     def test_html_script_is_valid_javascript(self):
         script = policy.HTML_TEMPLATE.rsplit("<script>", 1)[1].split("</script>")[0]
         for line in script.splitlines():  # an unescaped newline in the template breaks a string over two lines

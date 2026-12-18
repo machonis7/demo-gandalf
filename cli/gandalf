@@ -176,7 +176,7 @@ class Package:
                 if path.is_dir() and any(path.iterdir()):
                     volumes.append(f"{path}:{mount}:ro")
                     env[key] = mount
-        if args.baseline and not args.diff and (Path(args.baseline) / "problems.json").is_file():
+        if args.baseline and (Path(args.baseline) / "problems.json").is_file():
             volumes.append(f"{Path(args.baseline).resolve()}:/baseline:ro")
             env["BASELINE_DIR"] = "/baseline"
         env["SCANNER_IMAGE_ID"] = self.image_id()
@@ -262,8 +262,8 @@ def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
     scope = parser.add_mutually_exclusive_group()
     scope.add_argument("--diff", metavar="REF", help="report only changes against this branch")
     scope.add_argument("--full", action="store_true", help="scan the whole package (default)")
-    parser.add_argument("--baseline", metavar="DIR", help="full scan: reports of an earlier full scan; the summary lists "
-                        "what is new and what is fixed (no effect if DIR has no reports)")
+    parser.add_argument("--baseline", metavar="DIR", help="reports of an earlier full scan; a full scan lists what is new and "
+                        "what is fixed, a pull request what it causes in unchanged code (no effect if DIR has no reports)")
     parser.add_argument("--mode", choices=["enforce", "shadow", "report"],
                         help="enforce: every error-level finding blocks; shadow (default with --diff): only secrets "
                              "and certain bugs block; report (default for a full scan): nothing blocks")

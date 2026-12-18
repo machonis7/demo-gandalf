@@ -19,6 +19,7 @@ import datetime
 import hashlib
 import json
 import re
+import subprocess
 import sys
 from pathlib import Path
 from typing import Any, Dict, Iterable, Iterator, List, NamedTuple, Optional, Set, Tuple
@@ -556,6 +557,65 @@ def changes_section(new: List[Problem], fixed: List[Dict[str, Any]], lines: List
     return lines
 
 
+def git_output(workspace: Path, *args: str) -> Optional[str]:
+    proc = subprocess.run(["git", "-c", "core.quotePath=false", *args], cwd=workspace, capture_output=True,
+                          encoding="utf-8", errors="replace")
+    return proc.stdout if proc.returncode == 0 else None
+
+
+def side_effects(args: argparse.Namespace, policy: Policy, shown: List[Finding]) -> Tuple[List[Problem], str]:
+    """Findings a pull request causes in lines it does not change, and the commit of the full scan they are missing in.
+
+    A changed function can break its callers. Everything that has another possible explanation is left out: another
+    scanner, files the target branch changed since that scan, files it could not analyze, old findings next to a
+    changed line (their fingerprint changes with the neighbours).
+    """
+    base_dir, workspace = Path(args.baseline), Path(args.workspace)
+    before, info = read_json(base_dir / "problems.json", None), read_json(base_dir / "result.json", {})
+    commit = info.get("commit")
+    if before is None or not commit or not args.image or info.get("image") != args.image:
+        print("side effects: no full scan by this scanner image to compare with")
+        return [], ""
+    fork = (git_output(workspace, "merge-base", args.diff_base, "HEAD") or "").strip()
+    if not fork or git_output(workspace, "merge-base", "--is-ancestor", commit, fork) is None:
+        print(f"side effects: the full scan of {commit} is not in the history of this branch")
+        return [], ""
+    moved = set((git_output(workspace, "diff", "--name-only", commit, fork) or "").splitlines())
+    skipped = {(tool, uri) for tool, uri, reason in ts.read_not_analyzed(base_dir / "not-analyzed.tsv")
+               if not reason.endswith(ts.PARTLY_PARSED)}
+    tools_incomplete = {tool for tool, uri in skipped if uri.startswith("(")}
+    candidates = [f for path in sorted((Path(args.report_dir) / "full").glob("*.json")) for f in
+                  load_findings(ts.read_sarif(path) or {"runs": []}, path.stem) if f.tool not in SECRET_TOOLS]
+    current = {f.fingerprint.partition(":")[0] for f in candidates}
+    known: Set[str] = set()
+    edited: Set[Tuple[str, str]] = set()
+    for problem in before:
+        keys = {value.partition(":")[0] for value in (problem["fingerprint"], *problem["also"])}
+        known |= keys
+        if not keys <= current:
+            edited |= {(problem["path"], rule) for rule in (problem["rule"], *re.split(r"[;,]\s*", problem["related"]))}
+    visible = {f.fingerprint for f in shown}
+    found = []
+    for finding in candidates:
+        uri = finding.location[0]
+        if (policy.decide(finding) in ("block", "would-block") and finding.fingerprint not in visible
+                and finding.fingerprint.partition(":")[0] not in known and (uri, finding.rule) not in edited
+                and uri not in moved and finding.tool not in tools_incomplete
+                and not {(finding.tool, uri), ("compile-db", uri)} & skipped
+                and not any(same_problem(other, finding) for other in shown)):
+            found.append((finding, "would-block"))
+    return group_problems(found), commit
+
+
+def side_effect_section(problems: List[Problem], commit: str, max_items: int) -> List[str]:
+    if not problems:
+        return []
+    return ["", f"### New in unchanged code ({len(problems)})", "",
+            f"Not in the last full scan (`{commit}`), so this change probably causes them. They never block.", "",
+            *(f"- {describe(p, with_id=False)}" for p in problems[:max_items]),
+            *([f"- … and {len(problems) - max_items} more"] if len(problems) > max_items else [])]
+
+
 def debt_section(findings: List[Finding], max_rules: int = 25) -> List[str]:
     """Existing findings by rule: hundreds of single lines do not help to plan the work."""
     if not findings:
@@ -615,6 +675,7 @@ def cmd_gate(args: argparse.Namespace) -> int:
     policy = make_policy(args)
     decisions: List[Tuple[Finding, str]] = []
     warnings: List[Tuple[Finding, str]] = []
+    shown: List[Finding] = []
     rows: List[Tuple[Any, ...]] = []
     by_rule: Dict[str, int] = {}
     for path, data in read_reports(report_dir):
@@ -623,6 +684,7 @@ def cmd_gate(args: argparse.Namespace) -> int:
         total = 0
         for finding in load_findings(data, path.stem):
             total += 1
+            shown.append(finding)
             by_rule[finding.rule] = by_rule.get(finding.rule, 0) + 1
             decision = policy.decide(finding)
             if decision:
@@ -683,6 +745,7 @@ def cmd_gate(args: argparse.Namespace) -> int:
     new: List[Problem] = []
     fixed: List[Dict[str, Any]] = []
     compared = False
+    effects: List[Problem] = []
     if args.scope == "full":
         if args.baseline:
             new, fixed, changes = changes_since(Path(args.baseline), problems, not_analyzed, args.image)
@@ -691,6 +754,9 @@ def cmd_gate(args: argparse.Namespace) -> int:
         lines += debt_section([p.lead for p in decided["would-block"]])
     else:
         lines += finding_section("Would block once enforced", decided["would-block"], args.max_items)
+        if args.baseline and args.diff_base:
+            effects, scanned_commit = side_effects(args, policy, shown)
+            lines += side_effect_section(effects, scanned_commit, args.max_items)
         lines += suppression_help(decided["block"] + decided["would-block"], args.max_items)
         lines += warning_section(group_problems(warnings))
     if health:
@@ -731,6 +797,7 @@ def cmd_gate(args: argparse.Namespace) -> int:
         "blocking": [p.lead.rule for p in decided["block"]],
         "would_block": [p.lead.rule for p in decided["would-block"]],
         "suppressed": [p.lead.rule for p in decided["suppressed"]],
+        "new_in_unchanged_code": [p.lead.rule for p in effects],
         "not_analyzed": len(not_analyzed), "cpp_files": args.cpp_files, "findings_by_rule": by_rule,
     }, indent=2) + "\n", encoding="utf-8")
     # Input of `gandalf publish`, `/gandalf accept` and `--baseline`.
@@ -908,6 +975,7 @@ def parse_args(argv: Iterable[str]) -> argparse.Namespace:
     p.add_argument("--scanner-version", default="dev")
     p.add_argument("--max-items", type=int, default=50)
     p.add_argument("--baseline", default="", help="Reports of an earlier full scan (problems.json, result.json)")
+    p.add_argument("--diff-base", default="", help="Pull request base, to find what it causes in unchanged code")
     p.add_argument("--commit", default="")
     p.add_argument("--image", default="", help="Id of the scanner image")
 

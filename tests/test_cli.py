@@ -54,14 +54,14 @@ class CliTest(unittest.TestCase):
         self.change("a.cpp", "int b;\n")
         self.assertTrue(self.package("--diff", "main").cpp_in_scope())
 
-    def test_baseline_is_for_full_scans_and_may_be_missing(self):
+    def test_baseline_may_be_missing(self):
         base = self.root / "base"
         with mock.patch.object(gandalf.Package, "cpp_in_scope", return_value=False):
             self.assertNotIn("BASELINE_DIR", " ".join(self.package("--baseline", str(base)).scan_args()))
             base.mkdir()
             (base / "problems.json").write_text("[]")
             self.assertIn(f"{base}:/baseline:ro", self.package("--baseline", str(base)).scan_args())
-            self.assertNotIn("BASELINE_DIR", " ".join(self.package("--diff", "main", "--baseline", str(base)).scan_args()))
+            self.assertIn("BASELINE_DIR=/baseline", self.package("--diff", "main", "--baseline", str(base)).scan_args())
 
     def test_package_without_cpp_is_not_built(self):
         self.git("rm", "-q", "a.cpp")

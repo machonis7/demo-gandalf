@@ -162,6 +162,11 @@ With `--baseline DIR` (reports of an earlier full scan) the summary of a full sc
 Findings are recognized by their code, so one that only moved is neither. The package workflow keeps the last result of a
 branch in the GitHub Actions cache; GitHub deletes a cache that was not used for 7 days, the next scan then starts a new one.
 
+A pull request scan with the same option (the workflow passes the last full scan of the target branch) also lists
+**New in unchanged code**: findings of blocking level that the full scan did not have, for example a caller that now gets
+a null pointer. They never block. Nothing is listed if the scanner image changed since the full scan, and files that the
+target branch changed since then, or that the full scan could not analyze, are left out.
+
 ## Repository configuration (`.scanner.env`)
 
 Optional `KEY=VALUE` file in the repository root ([template](../templates/scanner.env)). In pull requests it is

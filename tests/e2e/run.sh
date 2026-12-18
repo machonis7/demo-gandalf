@@ -276,6 +276,23 @@ git_commit "does not compile"
 policy_scan -e POLICY_LOCKED=true -e GATE_MODE=shadow
 check "changed file that cannot be analyzed fails the scan (exit 2)" test "${rc}" -eq 2
 
+echo "Scenario 12: a changed header breaks a caller the pull request does not touch"
+git -C "${WORK}/repo" checkout -q -f -B with-lookup origin/main
+printf '#pragma once\ninline int* lookup() {\n    static int value = 1;\n    return &value;\n}\n' > "${WORK}/repo/src/lookup.h"
+printf '#include "lookup.h"\n\nint main() {\n    int* found = lookup();\n    return *found;\n}\n' > "${WORK}/repo/src/main.cpp"
+git_commit "lookup"
+git -C "${WORK}/repo" update-ref refs/remotes/origin/main HEAD
+policy_scan -e POLICY_LOCKED=true -e GATE_MODE=report -e SCAN_SCOPE=full -e SCANNER_IMAGE_ID=e2e
+mkdir "${WORK}/last-full"
+cp "${REPORTS}"/{problems.json,result.json,not-analyzed.tsv} "${WORK}/last-full/"
+git -C "${WORK}/repo" checkout -q -b null-lookup
+printf '#pragma once\ninline int* lookup() {\n    return nullptr;\n}\n' > "${WORK}/repo/src/lookup.h"
+git_commit "lookup returns nothing"
+policy_scan -e POLICY_LOCKED=true -e SCANNER_IMAGE_ID=e2e -e BASELINE_DIR=/baseline -v "${WORK}/last-full:/baseline:ro"
+check "listed as new in unchanged code" grep -q '### New in unchanged code' "${REPORTS}/summary.md"
+check "with the line of the caller" grep -qiE 'src/main.cpp:[45]`.*null' "${REPORTS}/summary.md"
+check "but does not block (exit 0)" test "${rc}" -eq 0
+
 if [[ ${FAILURES} -ne 0 ]]; then
   echo "${FAILURES} check(s) failed. Scanner output:"
   cat "${WORK}/scan.log"

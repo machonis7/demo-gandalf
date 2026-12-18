@@ -76,13 +76,12 @@ jobs:
           path: gandalf
           persist-credentials: false
 
-      - name: Last full scan of this branch
-        if: github.event_name != 'pull_request' && inputs.pull-request == ''
+      - name: Last full scan of this branch, or of the target branch of a pull request
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: gandalf-baseline
           key: gandalf-baseline-${{ github.ref_name }}-${{ github.run_id }}-${{ github.run_attempt }}
-          restore-keys: gandalf-baseline-${{ github.ref_name }}-
+          restore-keys: gandalf-baseline-${{ github.base_ref || (inputs.pull-request != '' && github.event.repository.default_branch) || github.ref_name }}-
 
       - name: Build and scan
         id: scan
@@ -103,7 +102,7 @@ jobs:
           echo "reports=${GANDALF_WORKSPACE}/GANDALF/${name}/$(git -C package rev-parse --short HEAD)" >> "${GITHUB_OUTPUT}"
           docker pull --quiet "${IMAGE}"
           scope=(--full --baseline gandalf-baseline)
-          [[ -n "${BASE}" ]] && scope=(--diff "origin/${BASE}" --mode "${MODE}")
+          [[ -n "${BASE}" ]] && scope=(--diff "origin/${BASE}" --mode "${MODE}" --baseline gandalf-baseline)
           set +e
           gandalf/cli/gandalf run package "${scope[@]}" --image "${IMAGE}" --jobs "${JOBS}"
           code=$?
@@ -111,7 +110,8 @@ jobs:
           reports="${GANDALF_WORKSPACE}/GANDALF/${name}/$(git -C package rev-parse --short HEAD)"
           if [[ -z "${BASE}" && "${code}" -eq 0 ]]; then
             rm -rf gandalf-baseline && mkdir gandalf-baseline
-            cp "${reports}/problems.json" "${reports}/result.json" gandalf-baseline/ && echo "baseline=true" >> "${GITHUB_OUTPUT}"
+            touch "${reports}/not-analyzed.tsv"
+            cp "${reports}"/{problems.json,result.json,not-analyzed.tsv} gandalf-baseline/ && echo "baseline=true" >> "${GITHUB_OUTPUT}"
           fi
 
       - name: Keep the result for the next full scan
