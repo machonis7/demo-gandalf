@@ -25,7 +25,7 @@
 #   FAIL_ON_DUPLICATION   true makes jscpd blocking (default: false)
 #   ENABLE_MISRA          true runs the Cppcheck MISRA C:2012 addon on .c files (default: false)
 #   COMPILE_COMMANDS_DIR  Directory with a pre-generated compile_commands.json
-#   EXCLUDE_DIRS          Comma-separated directories skipped by all tools
+#   EXCLUDE_DIRS          Comma-separated directories skipped by all tools except Gitleaks
 #   EXCLUDE_EXTENSIONS    Comma-separated file extensions skipped by all tools (e.g. thrift)
 #   Build-server integration (build server), see docs/USAGE.md "Running next to a build":
 #     SCANNER_JOBS           Parallel jobs (default: nproc, limited by memory when CLANG_TIDY_MAX_MEM_MB is set)
@@ -271,7 +271,8 @@ log "Gandalf ${SCANNER_VERSION:-dev}"
 log "Configuration: ${CONFIG_SOURCE}"
 log "Workspace: ${WORKSPACE}"
 log "Scope: ${SCAN_SCOPE}${DIFF_BASE:+ (diff base ${DIFF_BASE})}, ${#TARGETS[@]} target file(s)"
-if [[ ${#TARGETS[@]} -eq 0 ]]; then
+# Files added and removed again leave no difference, but their secrets stay in the history: Gitleaks reads the commits.
+if [[ ${#TARGETS[@]} -eq 0 && ( "${SCAN_SCOPE}" == "full" || -z "$(git rev-list -n 1 "${DIFF_BASE}..HEAD")" ) ]]; then
   log "No changed files. Nothing to scan."
   exit 0
 fi
@@ -637,8 +638,14 @@ LEVEL_ARGS=(
 [[ "${FAIL_ON_DUPLICATION}" == "true" ]] && LEVEL_ARGS+=(--rule-level "jscpd:.*=error")
 # Build output and generated files (configure, libtool, ...) are not part of the code under review.
 git ls-files > "${TMP_DIR}/tracked-files.txt"
+# Excluded code reaches the reports through #include.
+while IFS= read -r f; do is_excluded "${f}" && printf '%s\n' "${f}"; done \
+  < "${TMP_DIR}/tracked-files.txt" > "${TMP_DIR}/excluded-files.txt"
+# In a pull request Gitleaks reads commits: a secret in a file that was deleted again is still exposed.
+KEEP_UNTRACKED=()
+[[ "${SCAN_SCOPE}" != "full" ]] && KEEP_UNTRACKED=(--keep-untracked gitleaks)
 to_sarif.py normalize --report-dir "${REPORT_DIR}" --workspace "${WORKSPACE}" \
-  --tracked-files "${TMP_DIR}/tracked-files.txt" \
+  --tracked-files "${TMP_DIR}/tracked-files.txt" "${KEEP_UNTRACKED[@]}" --excluded-files "${TMP_DIR}/excluded-files.txt" \
   --not-analyzed "${NOT_ANALYZED}" --parse-failure-rule "cppcheck:${CPPCHECK_PARSE_FAILURE_RULES}" \
   --demote cppcheck:warning=note \
   "${LEVEL_ARGS[@]}" \

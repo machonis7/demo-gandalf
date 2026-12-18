@@ -536,6 +536,9 @@ def cmd_normalize(args: argparse.Namespace) -> int:
     tracked: Optional[Set[str]] = None
     if args.tracked_files:
         tracked = set(Path(args.tracked_files).read_text(encoding="utf-8").splitlines())
+    excluded: Set[str] = set()
+    if args.excluded_files:
+        excluded = set(Path(args.excluded_files).read_text(encoding="utf-8").splitlines())
     if not report_dir.exists():
         return 0
     for path in sarif_files(report_dir):
@@ -563,15 +566,17 @@ def cmd_normalize(args: argparse.Namespace) -> int:
             failures = extract_parse_failures(data, parse_rules[path.stem]) if path.stem in parse_rules else []
             if path.stem == "opengrep":
                 failures += opengrep_parse_failures(data, workspace)
-            listed = append_not_analyzed(not_analyzed, path.stem, failures, tracked)
+            listed = append_not_analyzed(not_analyzed, path.stem, failures,
+                                         tracked if tracked is None else tracked - excluded)
             if listed:
                 print(f"normalize: {path.stem}: {listed} file(s) could not be parsed, listed as not analyzed")
         if path.stem.startswith("jscpd"):
             enrich_jscpd(data, workspace)
-        if tracked is not None:
-            removed = drop_untracked(data, tracked)
+        if tracked is not None and path.stem != args.keep_untracked:
+            # Excluding a directory never hides a secret in it.
+            removed = drop_untracked(data, tracked if path.stem == "gitleaks" else tracked - excluded)
             if removed:
-                print(f"normalize: {path.stem}: dropped {removed} finding(s) in files not tracked by git")
+                print(f"normalize: {path.stem}: dropped {removed} finding(s) in files not tracked by git or excluded")
         if path.stem in demotions:
             apply_demotions(data, demotions[path.stem])
         if path.stem in rule_levels:
@@ -1124,6 +1129,8 @@ def parse_args(argv: Iterable[str]) -> argparse.Namespace:
     p.add_argument("--advisory-paths", help="Regex of file paths whose findings never block (tests, fuzzing)")
     p.add_argument("--advisory-paths-exempt", default="gitleaks", help="Reports not affected by --advisory-paths")
     p.add_argument("--tracked-files", help="File listing git-tracked paths; findings elsewhere are dropped")
+    p.add_argument("--excluded-files", help="File listing excluded paths; findings there are dropped, except secrets")
+    p.add_argument("--keep-untracked", help="Report that keeps findings in files git no longer tracks")
     p.add_argument("--not-analyzed", help="not-analyzed.tsv to append files a tool could not parse to")
     p.add_argument("--parse-failure-rule", action="append",
                    help="tool:regex of rule ids meaning 'file not parsed', moved from findings to --not-analyzed")

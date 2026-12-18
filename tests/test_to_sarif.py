@@ -116,6 +116,22 @@ class NormalizeAndGateTest(unittest.TestCase):
         out = json.loads((self.dir / "opengrep.sarif").read_text())["runs"][0]["results"]
         self.assertEqual([r["locations"][0]["physicalLocation"]["artifactLocation"]["uri"] for r in out], ["src/a.c"])
 
+    def test_excluded_files_are_dropped_but_never_secrets(self):
+        self.write("cppcheck", [result("src/a.c", 1), result("contrib/z.h", 2)])
+        self.write("gitleaks", [result("contrib/key", 1), result("deleted.key", 1)])
+        (self.dir / "tracked.txt").write_text("src/a.c\ncontrib/z.h\ncontrib/key\n")
+        (self.dir / "excluded.txt").write_text("contrib/z.h\ncontrib/key\n")
+
+        def uris(*extra):
+            to_sarif.main(["normalize", "--report-dir", str(self.dir), "--tracked-files", str(self.dir / "tracked.txt"),
+                           "--excluded-files", str(self.dir / "excluded.txt"), *extra])
+            return [[r["locations"][0]["physicalLocation"]["artifactLocation"]["uri"] for r in
+                     json.loads((self.dir / f"{tool}.sarif").read_text())["runs"][0]["results"]]
+                    for tool in ("cppcheck", "gitleaks")]
+
+        self.assertEqual(uris("--keep-untracked", "gitleaks"), [["src/a.c"], ["contrib/key", "deleted.key"]])
+        self.assertEqual(uris(), [["src/a.c"], ["contrib/key"]])
+
     def test_rule_level_override(self):
         normalize = ["normalize", "--report-dir", str(self.dir), "--rule-level", "ruff:^(E|W)=note"]
         def levels():

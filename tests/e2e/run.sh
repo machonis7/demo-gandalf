@@ -260,6 +260,13 @@ rm "${WORK}/repo/.gandalf.yml.bak"
 git_commit "accept with a reason"
 policy_scan -e POLICY_LOCKED=true
 check "accepted findings do not block (exit 0)" test "${rc}" -eq 0
+git -C "${WORK}/repo" checkout -q -B secret origin/main
+cp "${HERE}/pr/app/api.py" "${WORK}/repo/removed.py"
+git_commit "add a password"
+git -C "${WORK}/repo" rm -q removed.py
+git_commit "remove it again"
+policy_scan -e POLICY_LOCKED=true -e GATE_MODE=shadow
+check "secret removed in a later commit still blocks (exit 1)" test "${rc}" -eq 1
 git -C "${WORK}/repo" checkout -q -B broken origin/main
 printf 'int broken( {\n' > "${WORK}/repo/src/main.cpp"
 git_commit "does not compile"
