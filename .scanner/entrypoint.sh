@@ -161,9 +161,10 @@ CLANG_TIDY_WERROR="${CLANG_TIDY_WERROR:-clang-analyzer-*,-clang-analyzer-deadcod
 # Triage on a large internal C++ repository: unchecked-optional-access does not see through optional wrappers (IsSet()/Get()) or a
 # has_value() kept in a bool (15 of 15 not actionable); signed-char-misuse flags thrift byte fields (13 of 14);
 # cert-flp30-c/FloatLoopCounter flag integer loops that also advance a float (assimp: 4 of 4); UninitializedObject flags
-# fields that are set later on purpose. The experimental (alpha) checks were chosen on security patches of jq and libtiff:
+# fields that are set later on purpose; EnumCastOutOfRange flags enums used as bit masks (ImageMagick: 57 findings).
+# The experimental (alpha) checks were chosen on security patches of jq and libtiff:
 # ArrayBoundV2 found one more defect with 28 findings in both projects.
-CLANG_TIDY_WARNING_RULES="${CLANG_TIDY_WARNING_RULES:-^(bugprone-unchecked-optional-access|bugprone-signed-char-misuse|cert-str34-c|cert-flp30-c|clang-analyzer-optin\.cplusplus\.(VirtualCall|UninitializedObject)|clang-analyzer-security\.FloatLoopCounter|clang-analyzer-alpha\..*)$}"
+CLANG_TIDY_WARNING_RULES="${CLANG_TIDY_WARNING_RULES:-^(bugprone-unchecked-optional-access|bugprone-signed-char-misuse|cert-str34-c|cert-flp30-c|clang-analyzer-optin\.cplusplus\.(VirtualCall|UninitializedObject)|clang-analyzer-optin\.core\.EnumCastOutOfRange|clang-analyzer-security\.FloatLoopCounter|clang-analyzer-alpha\..*)$}"
 RUFF_SELECT="${RUFF_SELECT:-E,W,F,B,C90,N,UP,SIM}"
 # Ruff: crashes and real bugs block; everything else selected is a warning; style/opinions are notes.
 RUFF_BLOCKING_RULES="${RUFF_BLOCKING_RULES:-^(E9|F63|F7|F82|B006|B012|B023|B026)}"

@@ -111,7 +111,7 @@ class Sources:
             path = (self.root / uri).resolve()
             try:
                 inside = path.is_relative_to(self.root)
-                self.cache[uri] = path.read_text(encoding="utf-8", errors="replace").splitlines() if inside else []
+                self.cache[uri] = ts.source_lines(path) if inside else []
             except OSError:
                 self.cache[uri] = []
         return self.cache[uri]

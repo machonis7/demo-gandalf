@@ -47,7 +47,7 @@ JSCPD_FRAGMENT_RE = re.compile(
     r"(?P<file>[^\s,\[\]]+)\[(?P<start>\d+):\d+ - (?P<end>\d+):\d+\]"
 )
 OPENGREP_RULE_PREFIX_RE = re.compile(r"^(?:[\w-]*\.)*?rules\.(?:(?:custom|registry)\.)?")
-HUNK_RE = re.compile(r"^@@ -\d+(?:,\d+)? \+(?P<start>\d+)(?:,(?P<count>\d+))? @@")
+HUNK_RE = re.compile(r"^@@ -\d+(?:,(?P<old>\d+))? \+(?P<start>\d+)(?:,(?P<count>\d+))? @@")
 
 LineMap = Dict[str, Set[int]]
 
@@ -282,7 +282,7 @@ def contradicts_assertion(message: str, path: List[Dict[str, Any]], workspace: P
         uri, line = phys["artifactLocation"]["uri"], phys["region"]["startLine"]
         if uri not in sources:
             try:
-                sources[uri] = (workspace / uri).read_text(encoding="utf-8", errors="replace").splitlines()
+                sources[uri] = source_lines(workspace / uri)
             except OSError:
                 sources[uri] = []
         if line <= len(sources[uri]) and ASSERT_CALL_RE.search(sources[uri][line - 1]):
@@ -643,13 +643,19 @@ def cmd_normalize(args: argparse.Namespace) -> int:
 # --------------------------------------------------------------------------- #
 # filter
 # --------------------------------------------------------------------------- #
+def source_lines(path: Path) -> List[str]:
+    """Lines as compilers and git count them: str.splitlines() also breaks at form feeds, common in old C code."""
+    return path.read_text(encoding="utf-8", errors="replace").split("\n")
+
+
 def changed_lines(diff_base: str, workspace: Path) -> LineMap:
     """Map each added/modified file to the set of line numbers added in HEAD."""
     proc = subprocess.run(
-        ["git", "diff", "--no-color", "--no-ext-diff", "-U0", "--diff-filter=ACMR", f"{diff_base}...HEAD"],
+        ["git", "-c", "core.quotePath=false", "diff", "--no-color", "--no-ext-diff", "-U0", "--diff-filter=ACMR", f"{diff_base}...HEAD"],
         cwd=workspace,
         capture_output=True,
-        text=True,
+        encoding="utf-8",
+        errors="replace",
         check=True,
     )
     return parse_unified_diff(proc.stdout)
@@ -658,7 +664,11 @@ def changed_lines(diff_base: str, workspace: Path) -> LineMap:
 def parse_unified_diff(diff_text: str) -> LineMap:
     lines: LineMap = {}
     current: Optional[str] = None
-    for line in diff_text.splitlines():
+    body = 0  # lines left in the hunk: an added "++ i;" looks like a file header
+    for line in diff_text.split("\n"):
+        if body and line[:1] in ("+", "-", " "):
+            body -= 1
+            continue
         if line.startswith("+++ "):
             target = line[4:].strip()
             current = None if target == "/dev/null" else target[2:] if target.startswith("b/") else target
@@ -670,6 +680,7 @@ def parse_unified_diff(diff_text: str) -> LineMap:
             start = int(match.group("start"))
             count = int(match.group("count")) if match.group("count") is not None else 1
             lines[current].update(range(start, start + count))
+            body = count + int(match.group("old") or 1)
     return lines
 
 

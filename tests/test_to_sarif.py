@@ -1,5 +1,6 @@
 import importlib.util
 import json
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -48,6 +49,22 @@ def result(uri, line, end=None, flow=None, level=None, rule="r"):
 class DiffFilterTest(unittest.TestCase):
     def setUp(self):
         self.changes = to_sarif.parse_unified_diff(DIFF)
+
+    def test_diff_body_is_not_parsed_as_headers(self):
+        diff = "--- a/a.c\n+++ b/a.c\n@@ -3 +3,2 @@\n--- i;\n+++ i;\n+\fx\n@@ -9,0 +11 @@\n+y\n--- a/b.c\n+++ b/b.c\n@@ -1 +0,0 @@\n-z\n"
+        self.assertEqual(to_sarif.parse_unified_diff(diff), {"a.c": {3, 4, 11}, "b.c": set()})
+
+    def test_changed_lines_of_a_latin1_file(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            def git(*args):
+                subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.com", *args], cwd=tmp, check=True, capture_output=True)
+            git("init", "-q")
+            for n, content in enumerate((b"a\n", b"a\n\x0c\n// \xe9\n")):
+                (Path(tmp) / "\u00e9 x.c").write_bytes(content)
+                git("add", ".")
+                git("commit", "-q", "-m", str(n))
+            self.assertEqual(to_sarif.changed_lines("HEAD~1", Path(tmp)), {"\u00e9 x.c": {2, 3}})
+            self.assertEqual(to_sarif.source_lines(Path(tmp) / "\u00e9 x.c")[:2], ["a", "\f"])
 
     def test_parse_unified_diff(self):
         self.assertEqual(self.changes["app/web.py"], {11, 12, 22})
