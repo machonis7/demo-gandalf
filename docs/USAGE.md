@@ -260,6 +260,8 @@ What the scanner does with the recorded `compile_commands.json` (build-wrapper o
 - Only translation units in `compile_commands.json` are analyzed. Sources the build did not compile (optional
   features disabled in this build environment) are listed as not analyzed instead of being parsed with guessed
   flags. If no target file is in the database (wrong `CDB_SRC_PREFIX`), all files are analyzed with a warning.
+- Packages that copy their sources before the build (expat: `expat/` to `src/`): a compiled copy with the same name and
+  content as a repository file is replaced by that file. This needs `GENERATED_SRC_DIR`, where the copies are.
 - Out-of-tree builds (`dh -B build`, `cmake -B build`): a build directory that is not in the mounted sources is
   replaced by an existing one in the database (clang-tidy aborts otherwise); include paths are not affected.
 - `GENERATED_SRC_DIR` holds the generated and untracked files of the build (thrift `gen-cpp/`, `config.h`) in the

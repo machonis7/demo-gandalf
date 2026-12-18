@@ -14,6 +14,7 @@ Subcommands:
 from __future__ import annotations
 
 import argparse
+import filecmp
 import json
 import os
 import re
@@ -1110,6 +1111,71 @@ def one_entry_per_file(entries: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     return list(first.values())
 
 
+def _common_tail(left: Path, right: Path) -> int:
+    """Number of equal path components, counted from the end."""
+    count = 0
+    for a, b in zip(reversed(left.parts), reversed(right.parts)):
+        if a != b:
+            break
+        count += 1
+    return count
+
+
+def use_original_sources(entries: List[Dict[str, Any]], workspace: str, generated: str) -> List[Dict[str, Any]]:
+    """Point entries of copied sources to the files in the repository.
+
+    Some packages copy their sources before the build (expat: expat/ to src/ and srcw/), so the compiler never sees
+    the files of the repository. The copy is among the generated files; its original is the repository file with the
+    same name and content, the one with the most similar path if there are several. No clear original: unchanged.
+    """
+    if not workspace or not generated:
+        return entries
+    root, gen = Path(workspace), Path(generated)
+    copies = {}
+    for entry in entries:
+        source = Path(entry["file"])
+        if source.is_relative_to(root) and not source.exists() and (gen / source.relative_to(root)).is_file():
+            copies[entry["file"]] = source.relative_to(root)
+    if not copies:
+        return entries
+    by_name: Dict[str, List[Path]] = {rel.name: [] for rel in copies.values()}
+    for folder, dirs, names in os.walk(root):
+        dirs[:] = [name for name in dirs if name != ".git"]
+        for name in by_name.keys() & set(names):
+            by_name[name].append(Path(folder, name).relative_to(root))
+    originals = {}
+    for file, rel in copies.items():
+        same = sorted(((_common_tail(rel, other), other) for other in by_name[rel.name]
+                       if filecmp.cmp(root / other, gen / rel, shallow=False)), reverse=True)
+        if same and (len(same) == 1 or same[0][0] > same[1][0]):
+            originals[file] = (rel, *same[0])
+    if originals:
+        print(f"compile-db: {len(originals)} compiled file(s) are copies made by the build, the originals are analyzed")
+    result = []
+    for entry in entries:
+        if entry["file"] not in originals:
+            result.append(entry)
+            continue
+        rel, tail, original = originals[entry["file"]]
+        copied_dir, original_dir = Path(*rel.parts[:-tail]), Path(*original.parts[:-tail])
+        source = str(root / original)
+        arguments: List[str] = []
+        for arg in entry["arguments"]:
+            flag = next((f for f in ("-I", "-isystem", "-iquote") if arg.startswith(f) and len(arg) > len(f)), "")
+            value = arg[len(flag):]
+            separate = not flag and bool(arguments) and arguments[-1] in ("-I", "-isystem", "-iquote")
+            for base in (root / copied_dir, gen / copied_dir):
+                if copied_dir.parts and (flag or separate) and Path(value).is_relative_to(base):
+                    # headers of the repository first, the copy may hold generated ones
+                    folder = str(root / original_dir / Path(value).relative_to(base))
+                    if Path(folder).is_dir():
+                        arguments += [folder, arguments[-1]] if separate else [flag + folder]
+                    break
+            arguments.append(source if arg == entry["file"] else arg)
+        result.append({**entry, "file": source, "arguments": arguments})
+    return one_entry_per_file(result)
+
+
 def cmd_compile_db(args: argparse.Namespace) -> int:
     recorded = json.loads(Path(args.input).read_text(encoding="utf-8"))
     entries = one_entry_per_file(recorded)
@@ -1129,6 +1195,7 @@ def cmd_compile_db(args: argparse.Namespace) -> int:
         )
         for e in entries
     ]
+    clang_entries = use_original_sources(clang_entries, args.src_prefix_to or "", args.generated_src_dir or "")
     (out / "compile_commands.json").write_text(json.dumps(clang_entries, indent=1) + "\n", encoding="utf-8")
 
     if args.cppcheck_output_dir:
@@ -1145,6 +1212,7 @@ def cmd_compile_db(args: argparse.Namespace) -> int:
             )
             for e in entries
         ]
+        cpp_entries = use_original_sources(cpp_entries, args.src_prefix_to or "", args.generated_src_dir or "")
         (cpp_out / "compile_commands.json").write_text(json.dumps(cpp_entries, indent=1) + "\n", encoding="utf-8")
     return 0
 

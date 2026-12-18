@@ -340,6 +340,27 @@ class BuildServerIntegrationTest(unittest.TestCase):
             self.assertNotIn(f"-I{sysroot}", cpp_entry["arguments"])
             self.assertIn(f"-I{sysroot}/vendor-sdk/1.0", cpp_entry["arguments"])
 
+    def test_compile_db_uses_the_originals_of_copied_sources(self):
+        # expat: debian/rules copies expat/ to src/ and srcw/ and compiles the copies
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        ws, gen = Path(tmp.name) / "ws", Path(tmp.name) / "gen"
+        for path, text in ((ws / "expat/lib/a.c", "int a;"), (ws / "old/lib/a.c", "int old;"), (gen / "src/lib/a.c", "int a;"),
+                           (gen / "srcw/lib/a.c", "int a;"), (gen / "src/lib/made.c", "int made;"),
+                           (ws / "one/t.c", ""), (ws / "two/t.c", ""), (gen / "three/t.c", "")):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text)
+        entries = [{"directory": "/", "file": f"{ws}/{name}",
+                    "arguments": ["cc", f"-I{gen}/src/lib", "-I", f"{ws}/src/lib", "-c", f"{ws}/{name}"]}
+                   for name in ("src/lib/a.c", "srcw/lib/a.c", "src/lib/made.c", "three/t.c")]
+        result = to_sarif.use_original_sources(entries, str(ws), str(gen))
+        # both copies are one file; a generated file and a file with two possible originals stay as they are
+        self.assertEqual([e["file"] for e in result], [f"{ws}/{n}" for n in ("expat/lib/a.c", "src/lib/made.c", "three/t.c")])
+        self.assertEqual(result[0]["arguments"], ["cc", f"-I{ws}/expat/lib", f"-I{gen}/src/lib", "-I", f"{ws}/expat/lib",
+                                                  "-I", f"{ws}/src/lib", "-c", f"{ws}/expat/lib/a.c"])
+        self.assertEqual(result[1:], entries[2:])
+        self.assertEqual(to_sarif.use_original_sources(entries, str(ws), ""), entries)
+
     def test_missing_out_of_tree_build_directory_is_replaced(self):
         # dh -B build: the build directory is not in the mounted sources; clang-tidy aborts with
         # "Cannot chdir" (exit 134) unless "directory" exists. Relative paths still resolve against it.
