@@ -563,8 +563,12 @@ def opengrep_parse_failures(data: Dict[str, Any], workspace: Path) -> List[Tuple
                 match = OPENGREP_PARSE_ERROR_RE.search((note.get("message") or {}).get("text") or "")
                 if match:
                     uri = normalize_uri(match.group("file"), workspace)
-                    failures.append((uri, f"parse error at line {match.group('line')}, taint flows may be missed"))
+                    failures.append((uri, f"parse error at line {match.group('line')}, {PARTLY_PARSED}"))
     return failures
+
+
+# Opengrep skips the statement it cannot parse (mostly project macros) and analyzes the rest of the file.
+PARTLY_PARSED = "taint flows may be missed"
 
 
 def append_not_analyzed(path: Path, tool: str, entries: Iterable[Tuple[str, str]],

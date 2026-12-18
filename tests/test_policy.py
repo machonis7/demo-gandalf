@@ -243,6 +243,17 @@ class PolicyTest(unittest.TestCase):
         self.assertIn("could not analyze 3 of 10", summary)
         self.assertIn("- 3 file(s): `'omp.h' file not found`", summary)
 
+    def test_partly_parsed_files_are_not_a_warning(self):
+        partly = "".join(f"opengrep\t{n}.c\tparse error at line 4, taint flows may be missed\n" for n in "ab")
+        self.listing.write_text(partly)
+        summary = self.run_policy("gate", "--scope", "full")[1]
+        self.assertNotIn("[!WARNING]", summary)
+        self.assertIn("cannot parse (often macros) in 2 file(s)", summary)
+        self.listing.write_text(partly + "cppcheck\tc.c\ttimeout\n")
+        summary = self.run_policy("gate", "--scope", "full")[1]
+        self.assertIn("**Not analyzed:** cppcheck 1", summary)
+        self.assertNotIn("opengrep 2 files", summary)
+
     def test_html_script_is_valid_javascript(self):
         script = policy.HTML_TEMPLATE.rsplit("<script>", 1)[1].split("</script>")[0]
         for line in script.splitlines():  # an unescaped newline in the template breaks a string over two lines

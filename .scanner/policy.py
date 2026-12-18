@@ -627,10 +627,13 @@ def cmd_gate(args: argparse.Namespace) -> int:
     ]
     # Files outside the build are expected (tests, examples, other platforms); failures are not.
     not_built = [entry for entry in not_analyzed if entry[0] == "compile-db"]
-    failures = [entry for entry in not_analyzed if entry[0] != "compile-db"]
+    partly = {uri for _, uri, reason in not_analyzed if reason.endswith(ts.PARTLY_PARSED)}
+    failures = [entry for entry in not_analyzed if entry[0] != "compile-db" and not entry[2].endswith(ts.PARTLY_PARSED)]
     if failures:
         lines += ["", "> [!WARNING]", f"> **Not analyzed:** {ts.not_analyzed_counts(failures, args.cpp_files)}. "
                   "Findings of these tools are missing there, see [below](#not-analyzed)."]
+    if partly:
+        lines += ["", f"Opengrep skipped code it cannot parse (often macros) in {len(partly)} file(s) and analyzed the rest of them."]
     if not_built:
         lines += ["", f"{len(not_built)} of {args.cpp_files} C/C++ files are not part of this build and were not analyzed"
                   + (": " + ", ".join(f"`{uri}`" for _, uri, _ in not_built) if len(not_built) <= 5 else "") + "."]
