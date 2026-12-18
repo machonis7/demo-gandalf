@@ -1,0 +1,268 @@
+name: Build and Push Gandalf
+
+on:
+  push:
+    branches: [ "main" ]
+    tags: [ "v*.*.*" ]
+    paths:
+      - ".scanner/**"
+      - "cli/**"
+      - "buildenv/**"
+      - "tests/**"
+      - "templates/**"
+      - "scripts/**"
+      - ".github/workflows/**"
+  pull_request:
+    paths:
+      - ".scanner/**"
+      - "cli/**"
+      - "buildenv/**"
+      - "tests/**"
+      - "templates/**"
+      - "scripts/**"
+      - ".github/workflows/**"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  IMAGE_NAME: demo-gandalf
+  LOCAL_TAG: gandalf:ci
+  TRIVY_VERSION: "0.77.0"
+
+jobs:
+  test:
+    name: Lint & Unit Tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Unit tests
+        run: |
+          python3 -c 'import yaml' || python3 -m pip install --quiet --break-system-packages pyyaml
+          python3 -m unittest discover -s tests -v
+
+      - name: ShellCheck scripts
+        run: shellcheck .scanner/entrypoint.sh tests/e2e/run.sh scripts/scan-local.sh buildenv/gandalf-build buildenv/gandalf-prepare runner/start.sh
+
+      - name: Lint workflows and templates (actionlint)
+        env:
+          ACTIONLINT_VERSION: "1.7.12"
+          ACTIONLINT_SHA256: 8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
+        run: |
+          curl -fsSL "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz" -o actionlint.tgz
+          echo "${ACTIONLINT_SHA256}  actionlint.tgz" | sha256sum -c -
+          tar -xzf actionlint.tgz actionlint
+          ./actionlint .github/workflows/*.yml templates/*.yml
+
+  build:
+    name: Build & Test (${{ matrix.arch }})
+    needs: test
+    strategy:
+      matrix:
+        include:
+          - { arch: amd64, runner: ubuntu-latest, trivy: Linux-64bit, trivy_sha256: c9504e6ff8184b91e8e7266c84ad8538f76347f1e5488e07cb083855883cd9a6 }
+          - { arch: arm64, runner: ubuntu-24.04-arm, trivy: Linux-ARM64, trivy_sha256: fd74c0251b136a68532f1cdbe38c3a52c2da1b4f11b0b81f643babfbc36ca595 }
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      actions: read  # codeql-action/upload-sarif reads the workflow run; fails intermittently without it
+      contents: read
+      packages: write
+      security-events: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Image name (ghcr.io/<owner>/gandalf)
+        run: echo "IMAGE=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/${IMAGE_NAME}" >> "${GITHUB_ENV}"
+
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Image tags
+        id: meta
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
+        with:
+          images: ${{ env.IMAGE }}
+          tags: |
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=semver,pattern={{major}}
+            type=raw,value=latest,enable={{is_default_branch}}
+            type=sha,format=long,prefix=
+
+      - name: Build image for testing
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: .scanner/Dockerfile
+          platforms: linux/${{ matrix.arch }}
+          load: true
+          tags: ${{ env.LOCAL_TAG }}
+          build-args: |
+            SCANNER_VERSION=${{ steps.meta.outputs.version }}
+            SCANNER_DOCS_URL=${{ github.server_url }}/${{ github.repository }}/blob/main/docs/USAGE.md
+          cache-from: type=gha,scope=${{ matrix.arch }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.arch }}
+
+      - name: Image size
+        run: |
+          size=$(docker image inspect "${LOCAL_TAG}" --format '{{.Size}}')
+          echo "### Image size: $(( size / 1024 / 1024 )) MB (uncompressed)" >> "${GITHUB_STEP_SUMMARY}"
+
+      - name: End-to-end test
+        run: tests/e2e/run.sh "${LOCAL_TAG}"
+
+      - name: Install Trivy (checksum-verified)
+        env:
+          TRIVY_ARCH: ${{ matrix.trivy }}
+          TRIVY_SHA256: ${{ matrix.trivy_sha256 }}
+        run: |
+          curl -fsSL "https://github.com/aquasecurity/trivy/releases/download/v${TRIVY_VERSION}/trivy_${TRIVY_VERSION}_${TRIVY_ARCH}.tar.gz" -o trivy.tgz
+          echo "${TRIVY_SHA256}  trivy.tgz" | sha256sum -c -
+          tar -xzf trivy.tgz -C /usr/local/bin trivy && rm trivy.tgz
+
+      - name: Vulnerability scan (Trivy)
+        run: |
+          trivy image --quiet --scanners vuln --format sarif --output trivy.sarif "${LOCAL_TAG}"
+          trivy image --quiet --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed --format table "${LOCAL_TAG}" \
+            | tee trivy.txt
+          {
+            echo "### Trivy: fixable HIGH/CRITICAL vulnerabilities"
+            echo '```'
+            cat trivy.txt
+            echo '```'
+          } >> "${GITHUB_STEP_SUMMARY}"
+          # Release gate: no fixable CRITICAL vulnerabilities.
+          trivy image --quiet --scanners vuln --severity CRITICAL --ignore-unfixed --exit-code 1 "${LOCAL_TAG}"
+
+      - name: Upload Trivy results to Code Scanning
+        if: always() && hashFiles('trivy.sarif') != ''
+        uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        with:
+          sarif_file: trivy.sarif
+          category: trivy-image-${{ matrix.arch }}
+
+      - name: Log in to GitHub Container Registry
+        if: github.event_name != 'pull_request'
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Publish this architecture with SBOM and provenance
+        id: push
+        if: github.event_name != 'pull_request'
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: .scanner/Dockerfile
+          platforms: linux/${{ matrix.arch }}
+          outputs: type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=true
+          sbom: true
+          provenance: mode=max
+          labels: ${{ steps.meta.outputs.labels }}
+          build-args: |
+            SCANNER_VERSION=${{ steps.meta.outputs.version }}
+            SCANNER_DOCS_URL=${{ github.server_url }}/${{ github.repository }}/blob/main/docs/USAGE.md
+          cache-from: type=gha,scope=${{ matrix.arch }}
+
+      - name: Keep the digest for the multi-arch image
+        if: github.event_name != 'pull_request'
+        env:
+          DIGEST: ${{ steps.push.outputs.digest }}
+        run: mkdir -p digests && touch "digests/${DIGEST#sha256:}"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: github.event_name != 'pull_request'
+        with:
+          name: digest-${{ matrix.arch }}
+          path: digests/
+          retention-days: 1
+
+  publish:
+    name: Publish multi-arch image
+    needs: build
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      packages: write
+    outputs:
+      digest: ${{ steps.index.outputs.digest }}
+    steps:
+      - name: Image name (ghcr.io/<owner>/demo-gandalf)
+        run: echo "IMAGE=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/${IMAGE_NAME}" >> "${GITHUB_ENV}"
+
+      - name: Image tags
+        id: meta
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
+        with:
+          images: ${{ env.IMAGE }}
+          tags: |
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=semver,pattern={{major}}
+            type=raw,value=latest,enable={{is_default_branch}}
+            type=sha,format=long,prefix=
+
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Download digests
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh run download "${GITHUB_RUN_ID}" --repo "${GITHUB_REPOSITORY}" --pattern 'digest-*' --dir digests
+
+      - name: Create the multi-arch image
+        id: index
+        env:
+          TAGS: ${{ steps.meta.outputs.tags }}
+        run: |
+          args=()
+          while IFS= read -r tag; do [[ -n "${tag}" ]] && args+=(--tag "${tag}"); done <<< "${TAGS}"
+          for file in digests/*/*; do args+=("${IMAGE}@sha256:$(basename "${file}")"); done
+          docker buildx imagetools create "${args[@]}"
+          digest="$(docker buildx imagetools inspect "$(head -n 1 <<< "${TAGS}")" --format '{{.Manifest.Digest}}')"
+          echo "digest=${digest}" >> "${GITHUB_OUTPUT}"
+          echo "### Published \`${IMAGE}@${digest}\`" >> "${GITHUB_STEP_SUMMARY}"
+
+  release:
+    name: Release (move major tag, GitHub Release)
+    needs: publish
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: Move major tag (e.g. v1) to this release
+        run: |
+          major="${GITHUB_REF_NAME%%.*}"
+          git tag -f "${major}" "${GITHUB_SHA}"
+          git push -f origin "refs/tags/${major}"
+
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DIGEST: ${{ needs.publish.outputs.digest }}
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          image="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/${IMAGE_NAME}"
+          {
+            echo "Image: \`${image}:${version}\`"
+            echo
+            echo "Digest: \`${image}@${DIGEST}\`"
+            echo
+            echo "Callers using \`scan.yml@${GITHUB_REF_NAME%%.*}\` and the default image tag pick this release up automatically."
+          } > notes.md
+          gh release create "${GITHUB_REF_NAME}" --title "${GITHUB_REF_NAME}" --notes-file notes.md --generate-notes

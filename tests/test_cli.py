@@ -1,0 +1,92 @@
+import importlib.machinery
+import importlib.util
+import os
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+CLI = Path(__file__).resolve().parents[1] / "cli" / "gandalf"
+LOADER = importlib.machinery.SourceFileLoader("gandalf_cli", str(CLI))
+gandalf = importlib.util.module_from_spec(importlib.util.spec_from_loader("gandalf_cli", LOADER))
+LOADER.exec_module(gandalf)
+
+
+class CliTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name).resolve()
+        self.src = self.root / "src"
+        (self.src / "debian").mkdir(parents=True)
+        (self.src / "debian" / "changelog").write_text("demo (1.0-1) unstable; urgency=low\n")
+        (self.src / "debian" / "control").write_text("Source: demo\n")
+        (self.src / "a.cpp").write_text("int a;\n")
+        self.git("init", "-q", "-b", "main")
+        self.commit("base")
+        self.git("checkout", "-q", "-b", "feature")
+
+    def git(self, *args):
+        subprocess.run(["git", "-C", str(self.src), "-c", "user.name=t", "-c", "user.email=t@example.com", *args],
+                       check=True, capture_output=True)
+
+    def commit(self, message):
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", message)
+
+    def package(self, *args):
+        return gandalf.Package(gandalf.parse_args(["run", str(self.src), "--workspace", str(self.root / "ws"), *args]))
+
+    def change(self, name, text="x\n"):
+        (self.src / name).write_text(text)
+        self.commit(f"change {name}")
+
+    def test_build_is_skipped_without_cpp_changes(self):
+        self.change("README.md")
+        package = self.package("--diff", "main")
+        with mock.patch.object(package, "docker", return_value=0) as docker:
+            self.assertEqual(package.run(), 0)
+        self.assertEqual(docker.call_count, 1)
+        self.assertNotIn("COMPILE_COMMANDS_DIR", " ".join(docker.call_args.args))
+        self.change("a.cpp", "int b;\n")
+        self.assertTrue(self.package("--diff", "main").cpp_in_scope())
+
+    def test_package_without_cpp_is_not_built(self):
+        self.git("rm", "-q", "a.cpp")
+        self.change("tool.py", "print(1)\n")
+        self.assertFalse(self.package().cpp_in_scope())
+
+    def test_scan_mounts_the_build_data(self):
+        package = self.package("--diff", "origin/main", "--mode", "enforce")
+        with mock.patch.object(package, "cpp_in_scope", return_value=True):
+            with self.assertRaises(gandalf.GandalfError):
+                package.scan_args()  # not built yet
+            (package.staging / "usr-include").mkdir(parents=True)
+            (package.staging / "usr-include" / "stdio.h").write_text("")
+            (package.staging / "gen-src").mkdir()
+            (package.bw_dir / "compile_commands.json").write_text("[]")
+            args = package.scan_args()
+        self.assertIn(f"{self.src}:/workspace:ro", args)
+        for setting in ("BASE_REF=main", "SCAN_SCOPE=lines", "GATE_MODE=enforce", "POLICY_LOCKED=true",
+                        "CDB_SRC_PREFIX=/workdir/src", "SYSROOT_INCLUDE_DIR=/sysroot/usr/include"):
+            self.assertIn(setting, args)
+        self.assertFalse(any(arg.startswith("GENERATED_SRC_DIR") for arg in args))  # nothing generated
+
+    def test_scanner_exit_code_is_kept_and_container_failure_is_not_a_finding(self):
+        package = self.package()
+        with mock.patch.object(package, "scan_args", return_value=["run"]):
+            with mock.patch.object(package, "docker", return_value=1):
+                self.assertEqual(package.scan(), 1)
+            with mock.patch.object(package, "docker", return_value=125), self.assertRaises(gandalf.GandalfError) as ctx:
+                package.scan()
+        self.assertEqual(ctx.exception.code, gandalf.EXIT_ANALYSIS)
+
+    def test_not_a_package(self):
+        with mock.patch.dict(os.environ), self.assertRaises(gandalf.GandalfError) as ctx:
+            gandalf.Package(gandalf.parse_args(["run", str(self.root)]))
+        self.assertEqual(ctx.exception.code, gandalf.EXIT_CONFIG)
+
+
+if __name__ == "__main__":
+    unittest.main()

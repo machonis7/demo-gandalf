@@ -1,0 +1,11 @@
+# Add to .github/CODEOWNERS: analyzer configuration changes need approval from the security/platform team,
+# so the gate cannot be weakened unnoticed. Replace @org/appsec with the owning team.
+/.scanner.env               @org/appsec
+/.github/workflows/         @org/appsec
+/.clang-tidy                @org/appsec
+/ruff.toml                  @org/appsec
+/pyproject.toml             @org/appsec
+/.gitleaks.toml             @org/appsec
+/.gitleaksignore            @org/appsec
+/.opengrep/                 @org/appsec
+/vulture_whitelist.py       @org/appsec

@@ -1,0 +1,17 @@
+# Copy to .github/workflows/gandalf.yml of a Debian package repository.
+name: Gandalf
+
+on:
+  pull_request:
+    branches: [ main ]
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pull-requests: write
+
+jobs:
+  gandalf:
+    uses: machonis7/demo-gandalf/.github/workflows/package-scan.yml@main

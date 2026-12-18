@@ -1,0 +1,75 @@
+name: False-Positive Benchmark
+
+# Full-repository scan (report only) used to measure noise before rolling out to a repository
+# or after changing the policy / tool versions. Findings are triaged manually from the artifacts.
+#
+# Internal repositories: set `repository` (owner/name) and, for private ones, add a secret
+# BENCHMARK_TOKEN (fine-grained token with Contents: read on that repository).
+on:
+  workflow_dispatch:
+    inputs:
+      repository:
+        description: "owner/name to scan; empty = reference open-source set"
+        type: string
+        default: ""
+      ref:
+        description: Branch, tag or commit of `repository` (default branch when empty)
+        type: string
+        default: ""
+      image:
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  targets:
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.set.outputs.matrix }}
+    steps:
+      - id: set
+        env:
+          REPOSITORY: ${{ inputs.repository }}
+        run: |
+          if [[ -n "${REPOSITORY}" ]]; then
+            echo "matrix=[{\"name\":\"${REPOSITORY##*/}\",\"repo\":\"${REPOSITORY}\"}]" >> "${GITHUB_OUTPUT}"
+          else
+            echo 'matrix=[{"name":"cjson","repo":"DaveGamble/cJSON"},{"name":"tinyxml2","repo":"leethomason/tinyxml2"},{"name":"requests","repo":"psf/requests"},{"name":"httpie","repo":"httpie/cli"},{"name":"nvm","repo":"nvm-sh/nvm"}]' >> "${GITHUB_OUTPUT}"
+          fi
+
+  scan:
+    name: ${{ matrix.name }}
+    needs: targets
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.targets.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ matrix.repo }}
+          ref: ${{ inputs.ref }}
+          token: ${{ secrets.BENCHMARK_TOKEN || github.token }}
+          fetch-depth: 1
+
+      - name: Full scan (report only)
+        env:
+          IMAGE: ${{ inputs.image || format('ghcr.io/{0}/gandalf:1', github.repository_owner) }}
+        run: |
+          git rev-parse HEAD > commit.txt
+          start=$(date +%s)
+          docker run --rm -e SCAN_SCOPE=full -e GATE_LEVELS=none -e ENABLE_MISRA=true \
+            -e GITHUB_WORKSPACE=/workspace -v "${GITHUB_WORKSPACE}:/workspace" -w /workspace \
+            "${IMAGE}" | tee scan.log
+          echo "duration_seconds=$(( $(date +%s) - start ))" >> scan.log
+          cp commit.txt scan.log sarif-reports/
+          cat sarif-reports/summary.md >> "${GITHUB_STEP_SUMMARY}"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: bench-${{ matrix.name }}
+          path: sarif-reports/

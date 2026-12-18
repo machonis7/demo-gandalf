@@ -1,0 +1,29 @@
+// Jenkins (declarative) stage running the same gate. Requires Docker on the agent and the
+// "Warnings Next Generation" plugin for SARIF reports.
+pipeline {
+  agent any
+  environment {
+    SCANNER_IMAGE = 'ghcr.io/machonis7/demo-gandalf:1'
+  }
+  stages {
+    stage('Static analysis') {
+      steps {
+        // Full history is needed to diff against the target branch.
+        sh 'git fetch --no-tags origin "+refs/heads/${CHANGE_TARGET:-main}:refs/remotes/origin/${CHANGE_TARGET:-main}"'
+        sh '''
+          docker run --rm \
+            -e BASE_REF="${CHANGE_TARGET:-main}" \
+            -e SCAN_SCOPE="$( [ -n "${CHANGE_ID:-}" ] && echo lines || echo full )" \
+            -e GITHUB_WORKSPACE=/workspace -v "$PWD:/workspace" -w /workspace \
+            "$SCANNER_IMAGE"
+        '''
+      }
+      post {
+        always {
+          recordIssues(tools: [sarif(pattern: 'sarif-reports/*.sarif')])
+          archiveArtifacts artifacts: 'sarif-reports/**', allowEmptyArchive: true
+        }
+      }
+    }
+  }
+}

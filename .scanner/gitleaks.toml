@@ -1,0 +1,42 @@
+# Default Gitleaks configuration of Gandalf: all built-in rules plus
+# patterns the defaults miss. A repository-level .gitleaks.toml takes precedence.
+title = "gandalf"
+
+[extend]
+useDefault = true
+
+# Scanner output may quote detected secrets; never report the reports themselves.
+[[allowlists]]
+description = "Gandalf output"
+paths = ['''(^|/)(sarif-reports|\.scanner-build)/''']
+
+# Obvious placeholders and code that merely looks like a key (measured on internal repositories).
+[[allowlists]]
+description = "Placeholder values and environment-variable names"
+regexTarget = "secret"
+regexes = [
+  # sequential hex such as 0123456789ABCDEF0123..., used in docs and tests
+  '''(?i)^(?:0123456789abcdef|abcdef0123456789|1234567890abcdef|fedcba9876543210)+[0-9a-f]*$''',
+  # an ENV_VAR_NAME= captured from code like dict(os.environ, GH_TOKEN=..., GH_PROMPT_DISABLED='1')
+  '''^[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+=$''',
+]
+
+[[rules]]
+id = "url-embedded-credentials"
+description = "Credentials embedded in a connection string or URL (scheme://user:password@host)"
+regex = '''[a-zA-Z][a-zA-Z0-9+.-]{1,20}://[^\s:/@'"`]{0,64}:([^\s/@'"`]{6,128})@[^\s'"`]+'''
+secretGroup = 1
+entropy = 2.5
+keywords = ["://"]
+[[rules.allowlists]]
+regexes = ['''(?i)(password|passwd|pass|secret|changeme|example|\$\{[^}]+\}|%\([^)]+\)s|\{[a-z_]+\}|\*+|<[^>]+>|xxx+)''']
+
+[[rules]]
+id = "hardcoded-password"
+description = "Password or secret literal assigned in code or configuration"
+regex = '''(?i)\b[\w.-]{0,40}(?:password|passwd|secret|passphrase)[\w.-]{0,20}\s*(?::=|=|:|=>)\s*["']([^"'\s]{8,128})["']'''
+secretGroup = 1
+entropy = 3.0
+keywords = ["password", "passwd", "secret", "passphrase"]
+[[rules.allowlists]]
+regexes = ['''(?i)^(?:\$\{[^}]+\}|%\([^)]+\)s|\{[a-z_]+\}|<[^>]+>|\*+|x+|changeme|password\d*|example\w*|dummy\w*|test\w*|placeholder|redacted)$''']

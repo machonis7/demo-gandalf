@@ -1,0 +1,13 @@
+# Rules taken from opengrep/opengrep-rules (pinned commit, see Dockerfile).
+# One path or glob per line, relative to the rules repository root.
+# Python: every taint-mode rule is added automatically by the Dockerfile.
+# Pattern-only rules that duplicate ShellCheck / Bandit / clang-tidy are intentionally excluded.
+bash/curl/security/curl-eval.yaml
+bash/curl/security/curl-pipe-bash.yaml
+bash/lang/security/ifs-tampering.yaml
+c/lang/correctness/c-string-equality.yaml
+c/lang/correctness/goto-fail.yaml
+c/lang/security/double-free.yaml
+c/lang/security/function-use-after-free.yaml
+c/lang/security/use-after-free.yaml
+c/lang/security/insecure-use-gets-fn.yaml

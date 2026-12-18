@@ -1,0 +1,24 @@
+#!/bin/sh
+# Runs inside the build environment after the build: snapshots what the scanner needs and cannot get from git.
+#   usr-include  the headers the package was compiled against
+#   gen-src      generated C/C++ files (untracked or ignored), laid out like the source tree
+set -eu
+cd /workdir/src
+staging=/workdir/bw-output/_gandalf_staging
+rm -rf "${staging}"
+mkdir -p "${staging}/usr-include" "${staging}/gen-src"
+# A case-insensitive disk (macOS) cannot hold the few netfilter headers that differ only in case
+# (xt_MARK.h, xt_mark.h): keep the first of each pair there, everything elsewhere.
+touch "${staging}/case"
+filter='1'
+# shellcheck disable=SC2016  # awk program
+[ -e "${staging}/CASE" ] && filter='!seen[tolower($0)]++'
+rm "${staging}/case"
+(cd /usr/include && find . \( -type f -o -type l \) | sort | awk "${filter}" | tar -T - -cf -) \
+  | tar -xf - -C "${staging}/usr-include"
+
+# debian/: packaging output contains copies of installed headers, not generated sources.
+git -c safe.directory=/workdir/src ls-files --others -z -- \
+    '*.h' '*.hh' '*.hpp' '*.hxx' '*.inl' '*.c' '*.cc' '*.cpp' '*.cxx' ':!debian/' ':!**/CMakeFiles/**' \
+  | tar --null -T - -cf - | tar -xf - -C "${staging}/gen-src"
+echo "I: $(find "${staging}/gen-src" -type f | wc -l) generated file(s), $(du -sh "${staging}/usr-include" | cut -f1) of headers" >&2

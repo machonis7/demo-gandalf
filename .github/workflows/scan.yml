@@ -1,0 +1,156 @@
+# Reusable static analysis gate.
+#
+# Caller example (.github/workflows/static-analysis.yml):
+#
+#   on:
+#     pull_request:
+#       branches: [ main ]
+#   permissions:
+#     contents: read
+#     pull-requests: write   # reviewdog comments
+#     checks: write          # reviewdog check annotations
+#   jobs:
+#     static-analysis:
+#       uses: machonis7/demo-gandalf/.github/workflows/scan.yml@v1
+#
+# Repository settings belong in .scanner.env (read from the target branch). Inputs below override it.
+# Uploading to GitHub Code Scanning (upload-code-scanning: true) additionally needs
+# `security-events: write` and only works on public repositories or with GitHub Code Security.
+name: Gandalf
+
+on:
+  workflow_call:
+    inputs:
+      image:
+        description: Scanner image. `:1` follows the latest 1.x release like `@v1`; pin `1.2.3` or a digest to freeze.
+        type: string
+        default: ghcr.io/machonis7/demo-gandalf:1
+      scan-scope:
+        description: "lines | files | full (default: lines for pull requests, full otherwise)"
+        type: string
+        default: ""
+      gate-levels:
+        description: "SARIF levels that fail the job (default error); `none` never fails. Empty: .scanner.env or default"
+        type: string
+        default: ""
+      fail-on-duplication:
+        description: Make duplication blocking (overrides .scanner.env when true)
+        type: boolean
+        default: false
+      enable-misra:
+        description: Run the Cppcheck MISRA C:2012 addon, advisory (overrides .scanner.env when true)
+        type: boolean
+        default: false
+      reviewdog-reporter:
+        description: "github-pr-check | github-pr-review | none"
+        type: string
+        default: github-pr-check
+      upload-code-scanning:
+        description: Also upload SARIF to GitHub Code Scanning (public repos or GitHub Code Security only)
+        type: boolean
+        default: false
+      extra-env:
+        description: Extra KEY=VALUE lines passed to the scanner; prefer .scanner.env in the repository
+        type: string
+        default: ""
+      timeout-minutes:
+        type: number
+        default: 30
+
+jobs:
+  scan:
+    name: Gandalf
+    runs-on: ubuntu-latest
+    timeout-minutes: ${{ inputs.timeout-minutes }}
+    # A new push to the same pull request cancels the outdated scan.
+    concurrency:
+      group: static-analysis-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+      cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+
+      - name: Run scanner
+        id: scan
+        env:
+          IMAGE: ${{ inputs.image }}
+          BASE_REF: ${{ github.base_ref || github.event.repository.default_branch }}
+          SCAN_SCOPE: ${{ inputs.scan-scope || (github.event_name == 'pull_request' && 'lines' || 'full') }}
+          GATE_LEVELS_INPUT: ${{ inputs.gate-levels }}
+          FAIL_ON_DUPLICATION_INPUT: ${{ inputs.fail-on-duplication }}
+          ENABLE_MISRA_INPUT: ${{ inputs.enable-misra }}
+          EXTRA_ENV: ${{ inputs.extra-env }}
+        run: |
+          env_file="${RUNNER_TEMP}/scanner.env"
+          printf '%s\n' "${EXTRA_ENV}" | grep -E '^[A-Z_][A-Z0-9_]*=' > "${env_file}" || true
+          # Only explicitly set inputs are passed, so the repository's .scanner.env applies otherwise.
+          [[ -n "${GATE_LEVELS_INPUT}" ]] && echo "GATE_LEVELS=${GATE_LEVELS_INPUT}" >> "${env_file}"
+          [[ "${FAIL_ON_DUPLICATION_INPUT}" == "true" ]] && echo "FAIL_ON_DUPLICATION=true" >> "${env_file}"
+          [[ "${ENABLE_MISRA_INPUT}" == "true" ]] && echo "ENABLE_MISRA=true" >> "${env_file}"
+          echo "Scanner image: ${IMAGE}"
+          set +e
+          docker run --rm \
+            --env-file "${env_file}" \
+            -e BASE_REF -e SCAN_SCOPE \
+            -e GITHUB_WORKSPACE=/workspace \
+            -v "${GITHUB_WORKSPACE}:/workspace" \
+            -w /workspace \
+            "${IMAGE}"
+          echo "exit-code=$?" >> "${GITHUB_OUTPUT}"
+
+      - name: Job summary
+        if: always()
+        run: |
+          if [[ -f sarif-reports/summary.md ]]; then
+            cat sarif-reports/summary.md >> "${GITHUB_STEP_SUMMARY}"
+          fi
+
+      - name: Upload SARIF artifacts
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sarif-reports
+          path: sarif-reports/
+          if-no-files-found: ignore
+
+      - name: Set up reviewdog
+        if: always() && github.event_name == 'pull_request' && inputs.reviewdog-reporter != 'none'
+        uses: reviewdog/action-setup@d8a7baabd7f3e8544ee4dbde3ee41d0011c3a93f # v1.5.0
+        with:
+          reviewdog_version: v0.21.3
+
+      - name: Annotate pull request (reviewdog)
+        if: always() && github.event_name == 'pull_request' && inputs.reviewdog-reporter != 'none'
+        env:
+          REVIEWDOG_GITHUB_API_TOKEN: ${{ github.token }}
+          REPORTER: ${{ inputs.reviewdog-reporter }}
+        run: |
+          shopt -s nullglob
+          for report in sarif-reports/*.sarif; do
+            tool="$(basename "${report}" .sarif)"
+            # Results are already filtered to the PR diff by the scanner (including taint flows
+            # whose sink lies outside the diff), so reviewdog must not filter them again.
+            reviewdog -f=sarif -name="${tool}" -reporter="${REPORTER}" \
+              -filter-mode=nofilter -fail-level=none < "${report}" || echo "::warning::reviewdog failed for ${tool}"
+          done
+
+      - name: Upload to GitHub Code Scanning
+        if: always() && inputs.upload-code-scanning && hashFiles('sarif-reports/*.sarif') != ''
+        uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        with:
+          sarif_file: sarif-reports
+          category: gandalf
+
+      - name: Enforce gate
+        if: always()
+        env:
+          SCAN_EXIT: ${{ steps.scan.outputs.exit-code }}
+        run: |
+          if [[ "${SCAN_EXIT}" != "0" ]]; then
+            echo "::error::Static analysis gate failed (scanner exit code ${SCAN_EXIT:-unknown}). See the job summary."
+            exit 1
+          fi
+          echo "Static analysis gate passed."

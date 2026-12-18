@@ -1,0 +1,163 @@
+rules:
+- id: py-taint-command-injection
+  mode: taint
+  message: Untrusted input flows into a shell/command execution sink. Validate the value against an allow-list
+    or pass arguments as a list without shell=True.
+  severity: ERROR
+  languages:
+  - python
+  options:
+    interfile: true
+    taint_intrafile: true
+  metadata:
+    category: security
+    subcategory:
+    - vuln
+    cwe:
+    - 'CWE-78: OS Command Injection'
+    confidence: MEDIUM
+  pattern-sources:
+  - pattern: input(...)
+  - pattern: sys.argv
+  - pattern: sys.stdin.$READ(...)
+  - pattern: os.environ[...]
+  - pattern: os.environ.get(...)
+  - pattern: os.getenv(...)
+  - pattern: flask.request.$ATTR
+  - pattern: $REQ.GET
+  - pattern: $REQ.POST
+  - pattern: $REQ.COOKIES
+  - pattern: $REQ.FILES
+  - pattern: $REQ.query_params
+  - pattern: $REQ.path_params
+  - pattern: json.loads(...)
+  - pattern: json.load(...)
+  pattern-sanitizers:
+  - pattern: shlex.quote(...)
+  - pattern: int(...)
+  - pattern: float(...)
+  pattern-sinks:
+  - patterns:
+    - pattern-inside: subprocess.$FUNC($CMD, ..., shell=True, ...)
+    - pattern: $CMD
+  - pattern: os.system(...)
+  - pattern: os.popen(...)
+  - pattern: eval(...)
+  - pattern: exec(...)
+- id: py-taint-sql-injection
+  mode: taint
+  message: Untrusted input is used to build a SQL statement. Use parameterized queries (cursor.execute(sql,
+    params)).
+  severity: ERROR
+  languages:
+  - python
+  options:
+    interfile: true
+    taint_intrafile: true
+  metadata:
+    category: security
+    subcategory:
+    - vuln
+    cwe:
+    - 'CWE-89: SQL Injection'
+    confidence: MEDIUM
+  pattern-sources:
+  - pattern: input(...)
+  - pattern: sys.argv
+  - pattern: sys.stdin.$READ(...)
+  - pattern: os.environ[...]
+  - pattern: os.environ.get(...)
+  - pattern: os.getenv(...)
+  - pattern: flask.request.$ATTR
+  - pattern: $REQ.GET
+  - pattern: $REQ.POST
+  - pattern: $REQ.COOKIES
+  - pattern: $REQ.FILES
+  - pattern: $REQ.query_params
+  - pattern: $REQ.path_params
+  - pattern: json.loads(...)
+  - pattern: json.load(...)
+  pattern-sanitizers:
+  - pattern: int(...)
+  - pattern: float(...)
+  pattern-sinks:
+  - patterns:
+    - pattern-inside: $CURSOR.$EXEC($QUERY, ...)
+    - metavariable-regex:
+        metavariable: $EXEC
+        regex: ^(execute|executemany|executescript|raw)$
+    - pattern: $QUERY
+- id: py-taint-unsafe-deserialization
+  mode: taint
+  message: Untrusted data is deserialized with an unsafe loader, which allows arbitrary code execution.
+    Use JSON or yaml.safe_load instead.
+  severity: ERROR
+  languages:
+  - python
+  options:
+    interfile: true
+    taint_intrafile: true
+  metadata:
+    category: security
+    subcategory:
+    - vuln
+    cwe:
+    - 'CWE-502: Deserialization of Untrusted Data'
+    confidence: MEDIUM
+  pattern-sources:
+  - pattern: input(...)
+  - pattern: sys.argv
+  - pattern: sys.stdin.$READ(...)
+  - pattern: os.environ[...]
+  - pattern: os.environ.get(...)
+  - pattern: os.getenv(...)
+  - pattern: flask.request.$ATTR
+  - pattern: $REQ.GET
+  - pattern: $REQ.POST
+  - pattern: $REQ.COOKIES
+  - pattern: $REQ.FILES
+  - pattern: $REQ.query_params
+  - pattern: $REQ.path_params
+  - pattern: $SOCK.recv(...)
+  pattern-sinks:
+  - pattern: pickle.loads(...)
+  - pattern: pickle.load(...)
+  - pattern: marshal.loads(...)
+  - pattern: shelve.open(...)
+  - patterns:
+    - pattern: yaml.load(...)
+    - pattern-not: yaml.load(..., Loader=yaml.SafeLoader, ...)
+    - pattern-not: yaml.load(..., Loader=yaml.CSafeLoader, ...)
+- id: py-taint-path-traversal
+  mode: taint
+  message: Untrusted input is used as a filesystem path. Normalize it and verify it stays inside an allowed
+    base directory.
+  severity: WARNING
+  languages:
+  - python
+  options:
+    interfile: true
+    taint_intrafile: true
+  metadata:
+    category: security
+    subcategory:
+    - vuln
+    cwe:
+    - 'CWE-22: Path Traversal'
+    confidence: LOW
+  pattern-sources:
+  - pattern: flask.request.$ATTR
+  - pattern: $REQ.GET
+  - pattern: $REQ.POST
+  - pattern: $REQ.COOKIES
+  - pattern: $REQ.FILES
+  - pattern: $REQ.query_params
+  - pattern: $REQ.path_params
+  pattern-sanitizers:
+  - pattern: os.path.basename(...)
+  - pattern: werkzeug.utils.secure_filename(...)
+  pattern-sinks:
+  - pattern: open(...)
+  - pattern: os.remove(...)
+  - pattern: shutil.rmtree(...)
+  - pattern: pathlib.Path(...)
