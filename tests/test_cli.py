@@ -135,6 +135,25 @@ class CliTest(unittest.TestCase):
         self.assertIn("```\na.cpp:1:5: error: 'x' is uninitialized\n    1 | int a;", summary)
         self.assertFalse((package.output / "health.tsv").exists())
 
+    def test_bad_package_name_is_rejected_before_workspace_use(self):
+        for name in ("", "invalid/name", "."):
+            with self.subTest(name=name):
+                (self.src / "debian/changelog").write_text(name)
+                with self.assertRaises(gandalf.GandalfError) as error:
+                    self.package()
+                self.assertEqual(error.exception.code, gandalf.EXIT_CONFIG)
+
+    def test_failed_config_check_cannot_start_a_build(self):
+        (self.src / ".gandalf.yml").write_text("version: 1\n")
+        package = self.package()
+        with mock.patch.object(package, "docker", return_value=125), mock.patch.object(package, "build") as build:
+            with self.assertRaises(gandalf.GandalfError) as error:
+                package.run()
+            self.assertEqual(error.exception.code, gandalf.EXIT_ANALYSIS)
+            build.assert_not_called()
+        with mock.patch.object(package, "docker", return_value=3):
+            self.assertEqual(package.run(), gandalf.EXIT_CONFIG)
+
     def test_not_a_package(self):
         with mock.patch.dict(os.environ), self.assertRaises(gandalf.GandalfError) as ctx:
             gandalf.Package(gandalf.parse_args(["run", str(self.root)]))

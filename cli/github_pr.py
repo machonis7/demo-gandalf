@@ -154,7 +154,7 @@ def publish_summary(github: GitHub, number: int, summary: str, problems: List[Di
 
 
 def publish_lines(github: GitHub, number: int, commit: str, problems: List[Dict[str, Any]], complete: bool,
-                  limit: int) -> Tuple[int, int]:
+                  limit: int, skipped: Set[str]) -> Tuple[int, int]:
     """One comment per problem, across pushes: new ones as one review, vanished ones are closed. Returns both counts."""
     wanted = {p["fingerprint"]: p for p in problems if p["state"] in OPEN_STATES}
     accepted = {p["fingerprint"]: p for p in problems if p["state"] == "suppressed"}
@@ -168,7 +168,7 @@ def publish_lines(github: GitHub, number: int, commit: str, problems: List[Dict[
         known.add(key)
         if key in wanted:
             body = comment_body(wanted[key])
-        elif state == "closed" or not (complete or key in accepted):
+        elif state == "closed" or not (key in accepted or (complete and comment.get("path") not in skipped)):
             continue  # without a complete analysis a missing finding proves nothing
         elif key in accepted:
             body = closed_body(comment["body"], f"☑️ Accepted in `{CONFIG}`: {plain(accepted[key]['reason'])}")
@@ -196,15 +196,32 @@ def publish(repo: str, number: int, commit: str, reports: Path, report_url: str,
     head = github.call("GET", f"pulls/{number}")["head"]["sha"]
     if head != commit:  # an old run was started again, or somebody pushed during the scan
         return f"skipped, {commit[:7]} is not the last commit of the pull request ({head[:7]})"
-    problems = read_json(reports / "problems.json", [])
-    health = read_json(reports / "result.json", {}).get("analysis_health")
+    problems = read_json(reports / "problems.json", None)
+    result = read_json(reports / "result.json", {})
+    if result.get("commit") and not commit.startswith(result["commit"]):
+        raise GitHubError("the report is for a different commit")
+    if result.get("analysis_health") == "passed" and not isinstance(problems, list):
+        raise GitHubError("missing or invalid problems.json for a successful scan")
+    problems = problems or []
+    complete = result.get("analysis_health") == "passed"
+    skipped: Set[str] = set()
+    listing = reports / "not-analyzed.tsv"
+    if listing.is_file():
+        for line in listing.read_text(encoding="utf-8", errors="replace").splitlines():
+            parts = line.split("\t", 2)
+            if len(parts) != 3 or parts[1].startswith("("):
+                complete = False
+            else:
+                skipped.add(parts[1])
+    elif result.get("not_analyzed"):
+        complete = False
     summary = summary_file.read_text(encoding="utf-8")
     if any(p["state"] in OPEN_STATES and not p["secret"] for p in problems):
         summary += "\nAccept a finding: comment `/gandalf accept <id> <why this is not a defect>`.\n"
     if report_url:
         summary += f"\n[Full report (report.html, SARIF, logs)]({report_url}) · commit {commit[:7]}\n"
     publish_summary(github, number, summary, problems)
-    new, closed = publish_lines(github, number, commit, problems, health == "passed", limit)
+    new, closed = publish_lines(github, number, commit, problems, complete, limit, skipped)
     return f"summary updated, {new} new comment(s) on lines, {closed} closed"
 
 

@@ -64,7 +64,10 @@ class Package:
         changelog = self.src / "debian" / "changelog"
         if not changelog.is_file() or not (self.src / ".git").exists():
             raise GandalfError(f"{self.src} is not a git checkout of a Debian package (debian/changelog)", EXIT_CONFIG)
-        self.name = changelog.read_text(encoding="utf-8").split(maxsplit=1)[0]
+        header = changelog.read_text(encoding="utf-8").split(maxsplit=1)
+        if not header or not re.fullmatch(r"[a-z0-9][a-z0-9+.-]*", header[0]):
+            raise GandalfError("invalid source package name in debian/changelog", EXIT_CONFIG)
+        self.name = header[0]
         workspace = args.workspace or os.environ.get("GANDALF_WORKSPACE") or Path.home() / ".cache" / "gandalf"
         self.workspace = Path(workspace).expanduser().resolve()
         self.bw_dir = self.workspace / "package-repo" / self.name
@@ -147,7 +150,7 @@ class Package:
         log(f"Scanning {self.name} ({'changes against ' + self.args.diff if self.args.diff else 'full'})")
         log(f"Reports: {self.output}")
         rc = self.docker(*self.scan_args(), check=False)
-        if rc >= 125:
+        if rc not in (0, 1, EXIT_ANALYSIS, EXIT_CONFIG):
             raise GandalfError(f"the scanner container failed (exit {rc})")
         return rc
 
@@ -214,10 +217,13 @@ class Package:
         if not (self.src / ".gandalf.yml").is_file():
             return True
         self.output.mkdir(parents=True, exist_ok=True)
-        return self.docker("run", "--rm", "--user", f"{os.getuid()}:{os.getgid()}", "--volume", f"{self.src}:/workspace:ro",
-                           "--volume", f"{self.output}:/scan-output", "--entrypoint", "policy.py", self.args.image,
-                           "check-config", "--report-dir", "/scan-output", "--config", "/workspace/.gandalf.yml",
-                           check=False) != EXIT_CONFIG
+        rc = self.docker("run", "--rm", "--user", f"{os.getuid()}:{os.getgid()}", "--volume", f"{self.src}:/workspace:ro",
+                         "--volume", f"{self.output}:/scan-output", "--entrypoint", "policy.py", self.args.image,
+                         "check-config", "--report-dir", "/scan-output", "--config", "/workspace/.gandalf.yml",
+                         check=False)
+        if rc not in (0, EXIT_CONFIG):
+            raise GandalfError(f"could not check .gandalf.yml (exit {rc})")
+        return rc == 0
 
     # ---------------------------------------------------------------- helpers
     def cpp_in_scope(self) -> bool:

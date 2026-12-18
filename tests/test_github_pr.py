@@ -55,7 +55,7 @@ class FakeGitHub(github_pr.GitHub):
             self.issue.append({"id": 100 + len(self.issue), "user": BOT, "body": body["body"]})
         elif method == "POST" and path == "pulls/5/reviews":
             for comment in body["comments"]:
-                self.review.append({"id": 200 + len(self.review), "user": BOT, "body": comment["body"]})
+                self.review.append({"id": 200 + len(self.review), "user": BOT, "body": comment["body"], "path": comment["path"]})
         elif method == "PATCH":
             number = int(path.rsplit("/", 1)[1])
             next(c for c in self.issue + self.review if c["id"] == number)["body"] = body["body"]
@@ -124,6 +124,31 @@ class PublishTest(unittest.TestCase):
         self.publish([problem(1)])
         self.publish([], health="failed")
         self.assertIn(" open -->", self.github.review[0]["body"])
+
+    def test_missing_or_stale_reports_do_not_close_comments(self):
+        self.publish([problem(1)])
+        (self.reports / "problems.json").unlink()
+        with mock.patch.object(github_pr, "GitHub", return_value=self.github):
+            with self.assertRaises(github_pr.GitHubError):
+                github_pr.publish("o/r", 5, COMMIT, self.reports, "", 10)
+            (self.reports / "result.json").write_text(json.dumps({"analysis_health": "passed", "commit": "bbbbbbb"}))
+            (self.reports / "problems.json").write_text("[]")
+            with self.assertRaises(github_pr.GitHubError):
+                github_pr.publish("o/r", 5, COMMIT, self.reports, "", 10)
+        self.assertIn(" open -->", self.github.review[0]["body"])
+
+    def test_coverage_gap_does_not_close_a_comment_on_the_skipped_path(self):
+        self.publish([problem(1)])
+        listing = self.reports / "not-analyzed.tsv"
+        listing.write_text("cppcheck\tsrc/a.c\ttimeout\n")
+        self.publish([])
+        self.assertIn(" open -->", self.github.review[0]["body"])
+        listing.write_text("opengrep\t(flows between files)\ttimeout\n")
+        self.publish([])
+        self.assertIn(" open -->", self.github.review[0]["body"])
+        listing.write_text("cppcheck\tsrc/other.c\ttimeout\n")
+        self.publish([])
+        self.assertIn(" closed -->", self.github.review[0]["body"])
 
     def test_lines_outside_the_diff_and_the_limit(self):
         self.publish([problem(1), problem(50), problem(3, path="big.bin")])
