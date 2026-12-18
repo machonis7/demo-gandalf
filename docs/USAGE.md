@@ -194,7 +194,7 @@ job summary.
 | `CPPCHECK_ADVISORY_RULES` | `nullPointerRedundantCheck`, `uninitMemberVar*`, `selfInitialization`, `duplInheritedMember` | Cppcheck rule-id regex reported as note (member checks: Cppcheck often misses constructors without system headers) |
 | `CPPCHECK_WARNING_RULES` | `dangerousTypeCast`, `nullPointerOutOfMemory`, `nullPointerArithmeticOutOfMemory` | Cppcheck rule-id regex reported as warning |
 | `RUFF_SELECT` | `E,W,F,B,C90,N,UP,SIM` | Used when the repository has no Ruff configuration |
-| `RUFF_BLOCKING_RULES` | `^(E9\|F63\|F7\|F82\|B006\|B012\|B023\|B026)` | Ruff rule-id regex reported as error (other selected rules are warnings) |
+| `RUFF_BLOCKING_RULES` | `^(invalid-syntax$\|E9\|F63\|F7\|F82\|B006\|B012\|B023\|B026)` | Ruff rules reported as errors, including Python syntax errors. In shadow mode only the enforced rules block. |
 | `RUFF_ADVISORY_RULES` | style, naming, imports, complexity, opinionated Bugbear | Ruff rule-id regex reported as note |
 | `BANDIT_WARNING_RULES` | `^(B324)$` | Bandit rules never above warning (high severity otherwise blocks) |
 | `SHELLCHECK_BLOCKING_RULES` | `^SC(2114\|2115\|2164\|2294)$` | ShellCheck warnings raised to error |

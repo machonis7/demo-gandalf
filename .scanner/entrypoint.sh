@@ -167,7 +167,7 @@ CLANG_TIDY_WERROR="${CLANG_TIDY_WERROR:-clang-analyzer-*,-clang-analyzer-deadcod
 CLANG_TIDY_WARNING_RULES="${CLANG_TIDY_WARNING_RULES:-^(bugprone-unchecked-optional-access|bugprone-signed-char-misuse|cert-str34-c|cert-flp30-c|clang-analyzer-optin\.cplusplus\.(VirtualCall|UninitializedObject)|clang-analyzer-optin\.core\.EnumCastOutOfRange|clang-analyzer-security\.FloatLoopCounter|clang-analyzer-alpha\..*)$}"
 RUFF_SELECT="${RUFF_SELECT:-E,W,F,B,C90,N,UP,SIM}"
 # Ruff: crashes and real bugs block; everything else selected is a warning; style/opinions are notes.
-RUFF_BLOCKING_RULES="${RUFF_BLOCKING_RULES:-^(E9|F63|F7|F82|B006|B012|B023|B026)}"
+RUFF_BLOCKING_RULES="${RUFF_BLOCKING_RULES:-^(invalid-syntax$|E9|F63|F7|F82|B006|B012|B023|B026)}"
 RUFF_ADVISORY_RULES="${RUFF_ADVISORY_RULES:-^(E|W|N|UP|SIM|C9|I|F401|F403|F405|F541|B007|B008|B009|B010|B028|B9)}"
 # Bandit: high severity blocks, medium is a warning; rules listed here are always warnings.
 BANDIT_WARNING_RULES="${BANDIT_WARNING_RULES:-^(B324)$}"

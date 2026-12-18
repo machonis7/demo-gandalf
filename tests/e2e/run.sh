@@ -293,6 +293,17 @@ check "listed as new in unchanged code" grep -q '### New in unchanged code' "${R
 check "with the line of the caller" grep -qiE 'src/main.cpp:[45]`.*null' "${REPORTS}/summary.md"
 check "but does not block (exit 0)" test "${rc}" -eq 0
 
+echo "Scenario 13: Ruff syntax errors in shadow and enforce modes"
+git -C "${WORK}/repo" checkout -q -f -B python-health origin/main
+printf 'if True\n    pass\n' > "${WORK}/repo/check.py"
+git_commit "invalid Python syntax"
+policy_scan -e POLICY_LOCKED=true -e GATE_MODE=shadow
+check "syntax errors are reported in shadow mode" test "${rc}" -eq 0
+check "Ruff syntax errors keep their error level" level_is ruff invalid-syntax error
+check "would block in enforce mode" grep -qF 'ruff/invalid-syntax' "${REPORTS}/summary.md"
+policy_scan -e POLICY_LOCKED=true -e GATE_MODE=enforce
+check "syntax errors block in enforce mode" test "${rc}" -eq 1
+
 if [[ ${FAILURES} -ne 0 ]]; then
   echo "${FAILURES} check(s) failed. Scanner output:"
   cat "${WORK}/scan.log"
