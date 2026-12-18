@@ -226,6 +226,21 @@ class PolicyTest(unittest.TestCase):
         self.assertIn("- `a.cpp:2` **clang-tidy/narrow** cut to int", summary)
         self.assertNotIn("Worth a look", self.run_policy("gate", "--scope", "full")[1])
 
+    def test_full_scan_with_many_failed_files_is_not_healthy(self):
+        logs = self.reports / "not-analyzed-logs"
+        logs.mkdir()
+        for name in ("a.c", "b.c", "c.c"):
+            (logs / f"{name}.txt").write_text(f"/w/{name}:1:2: error: 'omp.h' file not found [clang-diagnostic-error]\n")
+        self.listing.write_text("".join(f"clang-tidy\t{n}\tcompiler errors\n" for n in ("a.c", "b.c", "c.c")))
+        self.run_policy("health", "--cpp-analyzed", "20")
+        self.assertEqual(self.run_policy("gate", "--scope", "full")[0], 0)  # 15 %
+        self.assertEqual(policy.health_problems([("clang-tidy", "a.c", "x"), ("clang-tidy", "b.c", "x")], None, logs, self.ws, 3), [])
+        self.run_policy("health", "--cpp-analyzed", "10")
+        rc, summary = self.run_policy("gate", "--scope", "full", "--mode", "report")
+        self.assertEqual(rc, policy.EXIT_ANALYSIS)
+        self.assertIn("could not analyze 3 of 10", summary)
+        self.assertIn("- 3 file(s): `'omp.h' file not found`", summary)
+
     def test_secrets_are_never_merged(self):
         self.write("gitleaks", [result("k", 1, "key"), result("k", 2, "key")])
         self.assertIn("Blocking findings (2)", self.run_policy("gate")[1])

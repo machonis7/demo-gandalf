@@ -166,7 +166,7 @@ job summary.
 | Setting | Default | Purpose |
 |---|---|---|
 | `GATE_LEVELS` | `error` | SARIF levels that fail the gate; `error,warning` = stricter; `none` = report only |
-| `EXCLUDE_DIRS` | `.git,build,third_party,vendor,node_modules,.venv,venv,…` | Directories skipped by all tools except Gitleaks |
+| `EXCLUDE_DIRS` | `.git,build,third_party,vendor,node_modules,.venv,venv,…` | Directories skipped by all tools except Gitleaks. Files copied by autotools (`ltmain.sh`, `configure`, …) are always skipped |
 | `EXCLUDE_EXTENSIONS` | – | File extensions skipped by all tools, e.g. `thrift` |
 | `ADVISORY_PATHS` | tests, fuzz(ing), examples, `test_*.py`, `*_test.*` | Regex of paths whose findings never block (secrets excepted); empty disables |
 | `ADVISORY_TOOLS` | `jscpd,vulture,cppcheck-misra` | Reports that never block |

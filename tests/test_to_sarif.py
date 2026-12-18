@@ -136,6 +136,11 @@ class NormalizeAndGateTest(unittest.TestCase):
         entries = [("opengrep", "(flows between files)", "stopped"), ("opengrep", "a.c", "parse error")]
         self.assertEqual(to_sarif.not_analyzed_counts(entries, 0), "opengrep flows between files · opengrep 1 file")
 
+    def test_compile_db_uses_one_entry_per_file_without_openmp(self):
+        entries = [{"directory": f"/ws/{d}", "file": "../a.c", "arguments": ["gcc", "-fopenmp", "-c", "../a.c"]} for d in ("b1", "b2")]
+        self.assertEqual([e["directory"] for e in to_sarif.one_entry_per_file(entries)], ["/ws/b1"])
+        self.assertNotIn("-fopenmp", to_sarif.absolutize_entry(entries[0], sanitize_clang=True)["arguments"])
+
     def test_risky_integer_conversions_are_warnings(self):
         text = "".join(f"/ws/a.c:{n}:1: warning: {m}\n" for n, m in enumerate((
             "narrowing conversion from 'size_t' (aka 'unsigned long') to signed type 'int' is x [bugprone-narrowing-conversions]",

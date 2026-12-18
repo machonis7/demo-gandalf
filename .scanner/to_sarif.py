@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import shlex
 import subprocess
@@ -221,6 +222,8 @@ def convert_clang_tidy(raw_text: str, workspace: Path) -> Dict[str, Any]:
         if rule_id.startswith("clang-diagnostic-"):
             # Compiler diagnostics usually reflect the build environment, not code defects.
             level = "note"
+        elif rule_id == "bugprone-sizeof-expression" and "pointer to aggregate" in match.group("message"):
+            level = "warning"  # also flags the correct AcquireMemory(n, sizeof(**list)) (ImageMagick: 67 of 67)
         elif "-warnings-as-errors" in raw_rule:
             level = "error"
         elif rule_id == "bugprone-implicit-widening-of-multiplication-result" or (
@@ -876,7 +879,9 @@ GCC_DROP_EXACT = frozenset({
     "-fanalyzer", "-Wno-maybe-uninitialized", "-Wlogical-op", "-Wduplicated-cond",
     "-Wuseless-cast", "-Wrestrict", "-fdirectives-only",
 })
-GCC_DROP_PREFIXES = ("-Werror=", "-l", "-Wl,", "-fconcepts-diagnostics-depth=")
+# -fopenmp: clang would need its own omp.h, and the static analyzer stops at OpenMP directives; without it the code is
+# analyzed as the serial program it also is.
+GCC_DROP_PREFIXES = ("-Werror=", "-l", "-Wl,", "-fconcepts-diagnostics-depth=", "-fopenmp")
 CPPCHECK_SYSTEM_INCLUDES = frozenset({
     "/usr/include", "/usr/local/include", "/usr/include/c++", "/usr/include/x86_64-linux-gnu",
     "/usr/include/aarch64-linux-gnu", "/usr/include/boost",
@@ -1082,8 +1087,19 @@ def absolutize_entry(
             "arguments": fixed}
 
 
+def one_entry_per_file(entries: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """clang-tidy and Cppcheck repeat a file for every entry: static and shared objects, several configurations."""
+    first: Dict[str, Dict[str, Any]] = {}
+    for entry in entries:
+        first.setdefault(os.path.normpath(os.path.join(entry.get("directory", "."), entry["file"])), entry)
+    return list(first.values())
+
+
 def cmd_compile_db(args: argparse.Namespace) -> int:
-    entries = json.loads(Path(args.input).read_text(encoding="utf-8"))
+    recorded = json.loads(Path(args.input).read_text(encoding="utf-8"))
+    entries = one_entry_per_file(recorded)
+    if len(entries) < len(recorded):
+        print(f"compile-db: {len(recorded)} compiler calls for {len(entries)} files, the first of each file is used")
     out = Path(args.output_dir)
     out.mkdir(parents=True, exist_ok=True)
     clang_entries = [

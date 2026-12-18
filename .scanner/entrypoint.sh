@@ -245,8 +245,11 @@ fi
 
 IFS=',' read -r -a EXCLUDES <<< "${EXCLUDE_DIRS}"
 IFS=',' read -r -a EXCLUDE_EXTS <<< "${EXCLUDE_EXTENSIONS}"
+# Copied into packages by autoconf, automake and libtool.
+AUTOTOOLS_FILES=" ltmain.sh config.guess config.sub configure install-sh depcomp missing compile mkinstalldirs ylwrap test-driver lndir.sh "
 is_excluded() {
   local file="$1" dir ext
+  [[ "${AUTOTOOLS_FILES}" == *" ${file##*/} "* ]] && return 0
   for dir in "${EXCLUDES[@]}"; do
     [[ -n "${dir}" && ( "${file}" == "${dir}/"* || "${file}" == *"/${dir}/"* ) ]] && return 0
   done
@@ -293,6 +296,7 @@ for f in "${TARGETS[@]}"; do
     *.h|*.hh|*.hpp|*.hxx|*.inl) CHANGED_HEADERS+=("${f}") ;;
     *.py) PY_FILES+=("${f}") ;;
     *.sh|*.bash) SH_FILES+=("${f}") ;;
+    *.in) ;;  # template, not a script yet
     *)
       # tr: binary files without an extension would otherwise warn about NUL bytes.
       if grep -qE '^#!.*\b(ba)?sh\b' < <(head -n 1 "${f}" 2>/dev/null | tr -d '\0'); then

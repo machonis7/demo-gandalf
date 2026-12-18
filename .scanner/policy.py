@@ -266,6 +266,10 @@ def cmd_suppress(args: argparse.Namespace) -> int:
 # --------------------------------------------------------------------------- #
 # health
 # --------------------------------------------------------------------------- #
+# Full scan: more failed files than this and the result says little about the package. One or two odd files in a
+# small package are only listed.
+MAX_FAILED_SHARE = 0.2
+MIN_FAILED_FILES = 3
 COMPILE_ERROR_RE = re.compile(r"^(?P<file>\S.*?):\d+:\d+: (?:fatal )?error: .*\[clang-diagnostic-error\]\s*$")
 
 
@@ -293,9 +297,25 @@ def health_problems(not_analyzed: List[Tuple[str, str, str]], changes: Optional[
                 if culprit in changes:
                     problems[uri] = f"does not compile since {culprit} changed"
                     break
-    if not problems and cpp_analyzed and len({uri for uri, _ in tidy}) >= cpp_analyzed:
+    failed = len({uri for uri, _ in tidy})
+    if not problems and cpp_analyzed and failed >= cpp_analyzed:
         problems["(all C/C++ files)"] = f"clang-tidy could not analyze any of {cpp_analyzed} file(s)"
+    elif changes is None and failed >= MIN_FAILED_FILES and failed > MAX_FAILED_SHARE * cpp_analyzed:
+        problems["(whole package)"] = f"clang-tidy could not analyze {failed} of {cpp_analyzed} C/C++ files"
     return sorted(problems.items())
+
+
+def common_errors(log_dir: Path, limit: int = 3) -> List[str]:
+    """First compiler error of every file, counted: usually one missing header explains hundreds of files."""
+    counts: Dict[str, int] = {}
+    for log in sorted(log_dir.glob("*.txt")):
+        for line in log.read_text(encoding="utf-8", errors="replace").splitlines():
+            if COMPILE_ERROR_RE.match(line):
+                text = line.split("error: ", 1)[1].rsplit(" [", 1)[0]
+                counts[text] = counts.get(text, 0) + 1
+                break
+    ordered = sorted(counts.items(), key=lambda item: (-item[1], item[0]))
+    return [f"- {count} file(s): `{text[:200]}`" for text, count in ordered[:limit]]
 
 
 def first_compile_error(log_dir: Path, uris: List[str], workspace: Path) -> List[str]:
@@ -368,6 +388,7 @@ PROBLEM_KINDS = [(kind, re.compile(pattern, re.IGNORECASE)) for kind, pattern in
     ("leak", r"\bleak|memleak|resourceLeak|va_end_missing|Unterminated"),
     ("null", r"null pointer|pointer is null|nullPointer|NullDereference"),
     ("uninit", r"uninitiali[sz]ed|garbage value|uninitvar|uninitdata"),
+    ("shell syntax", r"^shellcheck/SC10\d\d "),
 )]
 QUOTED_NAME_RE = re.compile(r"'([A-Za-z_][\w.:>-]*)'")
 CPPCHECK_NAME_RE = re.compile(r":\s([A-Za-z_][\w.:>-]*)$")
@@ -644,6 +665,9 @@ def cmd_gate(args: argparse.Namespace) -> int:
         lines += ["", "### Not analyzed", "", "| Tool | Reason | Files |", "|---|---|---:|"]
         lines += [f"| {tool} | {cell(reason)} | {count} |"
                   for (tool, reason), count in ts.group_not_analyzed(not_analyzed)]
+        errors = common_errors(report_dir / "not-analyzed-logs")
+        if errors:
+            lines += ["", "Most common compiler errors:", "", *errors]
         lines += ["", "Full list: `not-analyzed.tsv`, compiler errors: `not-analyzed-logs/`."]
     summary = "\n".join(lines) + "\n"
     print(summary)
