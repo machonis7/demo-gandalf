@@ -176,6 +176,10 @@ class Package:
                 if path.is_dir() and any(path.iterdir()):
                     volumes.append(f"{path}:{mount}:ro")
                     env[key] = mount
+        if args.baseline and not args.diff and (Path(args.baseline) / "problems.json").is_file():
+            volumes.append(f"{Path(args.baseline).resolve()}:/baseline:ro")
+            env["BASELINE_DIR"] = "/baseline"
+        env["SCANNER_IMAGE_ID"] = self.image_id()
         command = ["run", "--rm", "--user", f"{os.getuid()}:{os.getgid()}", "--workdir", "/workspace"]
         for volume in volumes:
             command += ["--volume", volume]
@@ -237,6 +241,13 @@ class Package:
                     "--volume", f"{self.ccache}:/workdir/ccache",
                     *(["--env", f"BUILD_JOBS={self.args.jobs}"] if self.args.jobs else []), image, script)
 
+    def image_id(self) -> str:
+        try:
+            return subprocess.run(["docker", "image", "inspect", "--format", "{{.Id}}", self.args.image],
+                                  capture_output=True, text=True, check=False).stdout.strip()
+        except OSError:
+            return ""
+
     def docker(self, *command: str, check: bool = True) -> int:
         rc = subprocess.run(["docker", *command], check=False).returncode
         if check and rc != 0:
@@ -251,6 +262,8 @@ def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
     scope = parser.add_mutually_exclusive_group()
     scope.add_argument("--diff", metavar="REF", help="report only changes against this branch")
     scope.add_argument("--full", action="store_true", help="scan the whole package (default)")
+    parser.add_argument("--baseline", metavar="DIR", help="full scan: reports of an earlier full scan; the summary lists "
+                        "what is new and what is fixed (no effect if DIR has no reports)")
     parser.add_argument("--mode", choices=["enforce", "shadow", "report"],
                         help="enforce: every error-level finding blocks; shadow (default with --diff): only secrets "
                              "and certain bugs block; report (default for a full scan): nothing blocks")

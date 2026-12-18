@@ -684,7 +684,8 @@ fi
 GATE_ARGS=(--report-dir "${REPORT_DIR}" --workspace "${WORKSPACE}" --not-analyzed "${NOT_ANALYZED}"
            --levels "${GATE_LEVELS}" --advisory "${ADVISORY_TOOLS}" --mode "${GATE_MODE}" --enforced-rules "${ENFORCED_RULES}")
 policy.py gate "${GATE_ARGS[@]}" --scope "${SCAN_SCOPE}" --health "${HEALTH_GATE}" --cpp-files "${CPP_TARGETS:-0}" \
-  --scanner-version "${SCANNER_VERSION:-dev}"
+  --scanner-version "${SCANNER_VERSION:-dev}" --commit "$(git rev-parse --short HEAD)" \
+  --image "${SCANNER_IMAGE_ID:-}" --baseline "${BASELINE_DIR:-}"
 GATE_RC=$?
 policy.py html "${GATE_ARGS[@]}" --meta "Commit $(git rev-parse --short HEAD) · scope ${SCAN_SCOPE} · Gandalf ${SCANNER_VERSION:-dev}"
 [[ "${GITHUB_ACTIONS:-}" == "true" ]] && policy.py annotate "${GATE_ARGS[@]}"

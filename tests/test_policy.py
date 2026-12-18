@@ -254,6 +254,29 @@ class PolicyTest(unittest.TestCase):
         self.assertIn("**Not analyzed:** cppcheck 1", summary)
         self.assertNotIn("opengrep 2 files", summary)
 
+    def test_full_scan_lists_what_changed_since_the_baseline(self):
+        base = self.ws / "base"
+        base.mkdir()
+        scan = ("gate", "--scope", "full", "--mode", "report", "--commit", "abc1234", "--image", "i1")
+        old = [result("a.cpp", 2, "r1"), result("a.cpp", 8, "r2"), result("gone.cpp", 1, "r3")]
+        self.write("cppcheck", old)
+        self.suppress([])
+        self.assertNotIn("Since the last scan", self.run_policy(*scan, "--baseline", str(base))[1])
+        for name in ("problems.json", "result.json"):
+            shutil.copy(self.reports / name, base / name)
+        source = self.ws / "a.cpp"
+        source.write_text("// moved\n" + source.read_text() + "baz();\n")  # r1 moves, r2 is fixed, r4 is new
+        self.listing.write_text("cppcheck\tgone.cpp\ttimeout\n")
+        self.write("cppcheck", [result("a.cpp", 3, "r1"), result("a.cpp", 10, "r4")])
+        self.suppress([])
+        summary = self.run_policy(*scan[:-1], "i2", "--baseline", str(base))[1]
+        self.assertIn("### Since the last scan of `abc1234`: 1 new, 1 fixed", summary)
+        self.assertRegex(summary, r"New:\n\n- `[0-9a-f]{6}` `a.cpp:10` \*\*cppcheck/r4\*\*")
+        self.assertIn("- `a.cpp:8` **cppcheck/r2**", summary)
+        self.assertIn("1 earlier finding(s) are in files that could not be analyzed", summary)
+        self.assertIn("The scanner was updated in between", summary)
+        self.assertEqual([json.loads((self.reports / "result.json").read_text())[k] for k in ("new", "fixed")], [1, 1])
+
     def test_html_script_is_valid_javascript(self):
         script = policy.HTML_TEMPLATE.rsplit("<script>", 1)[1].split("</script>")[0]
         for line in script.splitlines():  # an unescaped newline in the template breaks a string over two lines

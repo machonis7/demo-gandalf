@@ -517,6 +517,45 @@ def finding_section(title: str, problems: List[Problem], max_items: int) -> List
     return lines
 
 
+def changes_since(base_dir: Path, problems: List[Problem], not_analyzed: List[Tuple[str, str, str]],
+                  image: str) -> Tuple[List[Problem], List[Dict[str, Any]], List[str]]:
+    """Compare a full scan with an earlier one: new problems, fixed problems, lines for the summary.
+
+    Fingerprints follow the code, so a problem that only moved to another line is neither new nor fixed.
+    """
+    before = read_json(base_dir / "problems.json", None)
+    if before is None:
+        return [], [], []
+    info = read_json(base_dir / "result.json", {})
+    known = {value for p in before for value in (p["fingerprint"], *p["also"])}
+    current = {f.fingerprint for p in problems for f in p.findings}
+    skipped = {uri for _, uri, reason in not_analyzed if not reason.endswith(ts.PARTLY_PARSED)}
+    new = [p for p in problems if p.state != "suppressed" and not known & {f.fingerprint for f in p.findings}]
+    gone = [p for p in before if p["state"] != "suppressed" and not current & {p["fingerprint"], *p["also"]}]
+    fixed = [p for p in gone if p["path"] not in skipped]
+    lines = ["", f"### Since the last scan{' of `' + info['commit'] + '`' if info.get('commit') else ''}: "
+             f"{len(new)} new, {len(fixed)} fixed"]
+    if image and info.get("image") and image != info["image"]:
+        lines += ["", "The scanner was updated in between, so some of the differences may come from its rules."]
+    if len(gone) > len(fixed):
+        lines += ["", f"{len(gone) - len(fixed)} earlier finding(s) are in files that could not be analyzed this time."]
+    return new, fixed, lines
+
+
+def changes_section(new: List[Problem], fixed: List[Dict[str, Any]], lines: List[str], max_items: int) -> List[str]:
+    if new:
+        lines = [*lines, "", "New:", "", *(f"- {describe(p)}" for p in new[:max_items])]
+        if len(new) > max_items:
+            lines.append(f"- … and {len(new) - max_items} more (see report.html)")
+    if fixed:
+        lines = [*lines, "", "<details><summary>Fixed</summary>", "",
+                 *(f"- `{p['path']}:{p['line']}` **{p['rule']}**" for p in fixed[:max_items])]
+        if len(fixed) > max_items:
+            lines.append(f"- … and {len(fixed) - max_items} more")
+        lines += ["", "</details>"]
+    return lines
+
+
 def debt_section(findings: List[Finding], max_rules: int = 25) -> List[str]:
     """Existing findings by rule: hundreds of single lines do not help to plan the work."""
     if not findings:
@@ -641,7 +680,14 @@ def cmd_gate(args: argparse.Namespace) -> int:
     if any(p.lead.tool in SECRET_TOOLS for p in decided["block"]):
         lines += ["", "**Secrets:** revoke the secret first, everybody with access to the repository has it. Then remove it "
                   "and rewrite the branch: it stays in the history otherwise. Test data: `.gitleaksignore`."]
+    new: List[Problem] = []
+    fixed: List[Dict[str, Any]] = []
+    compared = False
     if args.scope == "full":
+        if args.baseline:
+            new, fixed, changes = changes_since(Path(args.baseline), problems, not_analyzed, args.image)
+            compared = bool(changes)
+            lines += changes_section(new, fixed, changes, args.max_items)
         lines += debt_section([p.lead for p in decided["would-block"]])
     else:
         lines += finding_section("Would block once enforced", decided["would-block"], args.max_items)
@@ -680,12 +726,14 @@ def cmd_gate(args: argparse.Namespace) -> int:
         "exit_code": code, "quality_gate": "failed" if quality_failed else "passed",
         "analysis_health": "passed" if not health else "failed" if health_failed else "incomplete",
         "scope": args.scope, "mode": args.mode, "scanner_version": args.scanner_version,
+        "commit": args.commit, "image": args.image,
+        **({"new": len(new), "fixed": len(fixed)} if compared else {}),
         "blocking": [p.lead.rule for p in decided["block"]],
         "would_block": [p.lead.rule for p in decided["would-block"]],
         "suppressed": [p.lead.rule for p in decided["suppressed"]],
         "not_analyzed": len(not_analyzed), "cpp_files": args.cpp_files, "findings_by_rule": by_rule,
     }, indent=2) + "\n", encoding="utf-8")
-    # Input of `gandalf publish` and `/gandalf accept`.
+    # Input of `gandalf publish`, `/gandalf accept` and `--baseline`.
     (report_dir / "problems.json").write_text(json.dumps([{
         "id": p.id, "state": p.state, "path": p.lead.location[0], "line": p.lead.location[1], "rule": p.lead.rule,
         "message": p.lead.message, "related": related(p), "fingerprint": p.lead.fingerprint,
@@ -859,6 +907,9 @@ def parse_args(argv: Iterable[str]) -> argparse.Namespace:
     p.add_argument("--cpp-files", type=int, default=0)
     p.add_argument("--scanner-version", default="dev")
     p.add_argument("--max-items", type=int, default=50)
+    p.add_argument("--baseline", default="", help="Reports of an earlier full scan (problems.json, result.json)")
+    p.add_argument("--commit", default="")
+    p.add_argument("--image", default="", help="Id of the scanner image")
 
     p = command("annotate", cmd_annotate, gate_options=True)
     p.add_argument("--limit", type=int, default=10)

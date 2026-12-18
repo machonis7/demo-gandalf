@@ -3,7 +3,7 @@
 # Caller in the product repository: templates/gandalf-package.yml
 #
 #   pull request  changes only: one summary comment that is updated, comments on changed lines, reports as artifact
-#   push to main  whole package: report of the existing debt, findings never fail it
+#   push to main  whole package: report of the existing debt and what changed since the last scan; never fails on findings
 #
 # Nothing here needs GitHub Code Security: it works the same in private repositories.
 name: Gandalf package scan
@@ -76,6 +76,14 @@ jobs:
           path: gandalf
           persist-credentials: false
 
+      - name: Last full scan of this branch
+        if: github.event_name != 'pull_request' && inputs.pull-request == ''
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: gandalf-baseline
+          key: gandalf-baseline-${{ github.ref_name }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: gandalf-baseline-${{ github.ref_name }}-
+
       - name: Build and scan
         id: scan
         env:
@@ -94,11 +102,24 @@ jobs:
           name="$(head -n 1 package/debian/changelog | cut -d ' ' -f 1)"
           echo "reports=${GANDALF_WORKSPACE}/GANDALF/${name}/$(git -C package rev-parse --short HEAD)" >> "${GITHUB_OUTPUT}"
           docker pull --quiet "${IMAGE}"
-          scope=(--full)
+          scope=(--full --baseline gandalf-baseline)
           [[ -n "${BASE}" ]] && scope=(--diff "origin/${BASE}" --mode "${MODE}")
           set +e
           gandalf/cli/gandalf run package "${scope[@]}" --image "${IMAGE}" --jobs "${JOBS}"
-          echo "exit-code=$?" >> "${GITHUB_OUTPUT}"
+          code=$?
+          echo "exit-code=${code}" >> "${GITHUB_OUTPUT}"
+          reports="${GANDALF_WORKSPACE}/GANDALF/${name}/$(git -C package rev-parse --short HEAD)"
+          if [[ -z "${BASE}" && "${code}" -eq 0 ]]; then
+            rm -rf gandalf-baseline && mkdir gandalf-baseline
+            cp "${reports}/problems.json" "${reports}/result.json" gandalf-baseline/ && echo "baseline=true" >> "${GITHUB_OUTPUT}"
+          fi
+
+      - name: Keep the result for the next full scan
+        if: steps.scan.outputs.baseline == 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: gandalf-baseline
+          key: gandalf-baseline-${{ github.ref_name }}-${{ github.run_id }}-${{ github.run_attempt }}
 
       - name: Upload reports
         id: upload
