@@ -128,6 +128,8 @@ rules:
     - pattern: yaml.load(...)
     - pattern-not: yaml.load(..., Loader=yaml.SafeLoader, ...)
     - pattern-not: yaml.load(..., Loader=yaml.CSafeLoader, ...)
+    - pattern-not: yaml.load($DATA, yaml.SafeLoader)
+    - pattern-not: yaml.load($DATA, yaml.CSafeLoader)
 - id: py-taint-path-traversal
   mode: taint
   message: Untrusted input is used as a filesystem path. Normalize it and verify it stays inside an allowed

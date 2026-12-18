@@ -23,7 +23,6 @@ rules:
   - pattern: argv[$I]
   - pattern: getenv(...)
   - pattern: std::getenv(...)
-  - pattern: std::getenv(...)
   - pattern: secure_getenv(...)
   - by-side-effect: true
     patterns:
@@ -124,7 +123,6 @@ rules:
   pattern-sources:
   - pattern: argv[$I]
   - pattern: getenv(...)
-  - pattern: std::getenv(...)
   - pattern: std::getenv(...)
   - pattern: secure_getenv(...)
   - by-side-effect: true
@@ -231,7 +229,6 @@ rules:
   - pattern: argv[$I]
   - pattern: getenv(...)
   - pattern: std::getenv(...)
-  - pattern: std::getenv(...)
   - pattern: secure_getenv(...)
   - by-side-effect: true
     patterns:
@@ -335,7 +332,6 @@ rules:
   pattern-sources:
   - pattern: argv[$I]
   - pattern: getenv(...)
-  - pattern: std::getenv(...)
   - pattern: std::getenv(...)
   - pattern: secure_getenv(...)
   - by-side-effect: true

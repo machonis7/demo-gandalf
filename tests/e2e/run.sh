@@ -310,7 +310,7 @@ policy_scan -e POLICY_LOCKED=true -e GATE_MODE=shadow
 check "failed Ruff analysis fails health in shadow mode" test "${rc}" -eq 2
 check "summary names the failed tool" grep -qF '(ruff)' "${REPORTS}/summary.md"
 
-echo "Scenario 13: Gitleaks is required even in a documentation-only change"
+echo "Scenario 14: Gitleaks is required even in a documentation-only change"
 git -C "${WORK}/repo" checkout -q -f -B secrets-health origin/main
 printf 'Documentation update\n' > "${WORK}/repo/README.md"
 git_commit "documentation only"
