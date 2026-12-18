@@ -531,7 +531,32 @@ def read_baseline(base_dir: Path) -> Tuple[List[Dict[str, Any]], Dict[str, Any]]
         return [], {}
     if info.get("scope") != "full" or info.get("analysis_health") != "passed":
         return [], {}
+    fields = ("fingerprint", "state", "path", "rule")
+    for item in before:
+        if not isinstance(item, dict) or not all(isinstance(item.get(k), str) for k in fields):
+            return [], {}
+        if not isinstance(item.get("also"), list) or not all(isinstance(v, str) for v in item["also"]):
+            return [], {}
+        if not isinstance(item.get("line"), int) or not isinstance(item.get("related", ""), str):
+            return [], {}
     return before, info
+
+
+def missing_coverage(entries: List[Tuple[str, str, str]]) -> Set[Tuple[str, str]]:
+    """Check the relevant tool only. Other checks can cover the same file."""
+    skipped = set()
+    for tool, uri, _ in entries:
+        if tool == "compile-db":
+            skipped.update({("clang-tidy", uri), ("cppcheck", uri)})
+        elif uri in ("(all files)", "(flows between files)"):
+            skipped.add((tool, "*"))
+        else:
+            skipped.add((tool, uri))
+    return skipped
+
+
+def covered(skipped: Set[Tuple[str, str]], tool: str, path: str) -> bool:
+    return (tool, path) not in skipped and (tool, "*") not in skipped
 
 
 def changes_since(base_dir: Path, problems: List[Problem], not_analyzed: List[Tuple[str, str, str]],
@@ -545,16 +570,20 @@ def changes_since(base_dir: Path, problems: List[Problem], not_analyzed: List[Tu
         return [], [], []
     known = {value for p in before for value in (p["fingerprint"], *p["also"])}
     current = {f.fingerprint for p in problems for f in p.findings}
-    skipped = {uri for _, uri, reason in not_analyzed if not reason.endswith(ts.PARTLY_PARSED)}
-    new = [p for p in problems if p.state != "suppressed" and not known & {f.fingerprint for f in p.findings}]
+    skipped = missing_coverage(not_analyzed)
+    earlier_skipped = missing_coverage(ts.read_not_analyzed(base_dir / "not-analyzed.tsv"))
+    added = [p for p in problems if p.state != "suppressed" and not known & {f.fingerprint for f in p.findings}]
+    new = [p for p in added if any(covered(earlier_skipped, f.tool, f.location[0]) for f in p.findings)]
     gone = [p for p in before if p["state"] != "suppressed" and not current & {p["fingerprint"], *p["also"]}]
-    fixed = [p for p in gone if p["path"] not in skipped]
+    fixed = [p for p in gone if covered(skipped, p["rule"].partition("/")[0], p["path"])]
     lines = ["", f"### Since the last scan{' of `' + info['commit'] + '`' if info.get('commit') else ''}: "
              f"{len(new)} new, {len(fixed)} fixed"]
     if image and info.get("image") and image != info["image"]:
         lines += ["", "The scanner was updated in between, so some of the differences may come from its rules."]
     if len(gone) > len(fixed):
-        lines += ["", f"{len(gone) - len(fixed)} earlier finding(s) are in files that could not be analyzed this time."]
+        lines += ["", f"{len(gone) - len(fixed)} earlier finding(s) could not be verified with the current coverage."]
+    if len(added) > len(new):
+        lines += ["", f"{len(added) - len(new)} finding(s) could not be verified against the earlier coverage."]
     return new, fixed, lines
 
 
@@ -597,9 +626,7 @@ def side_effects(args: argparse.Namespace, policy: Policy, shown: List[Finding])
         print(f"side effects: the full scan of {commit} is not in the history of the target branch")
         return [], ""
     moved = set((git_output(workspace, "diff", "--name-only", commit, fork) or "").splitlines())
-    skipped = {(tool, uri) for tool, uri, reason in ts.read_not_analyzed(base_dir / "not-analyzed.tsv")
-               if not reason.endswith(ts.PARTLY_PARSED)}
-    tools_incomplete = {tool for tool, uri in skipped if uri.startswith("(")}
+    skipped = missing_coverage(ts.read_not_analyzed(base_dir / "not-analyzed.tsv"))
     candidates = [f for path in sorted((Path(args.report_dir) / "full").glob("*.json")) for f in
                   load_findings(ts.read_sarif(path) or {"runs": []}, path.stem) if f.tool not in SECRET_TOOLS]
     current = {f.fingerprint.partition(":")[0] for f in candidates}
@@ -609,15 +636,14 @@ def side_effects(args: argparse.Namespace, policy: Policy, shown: List[Finding])
         keys = {value.partition(":")[0] for value in (problem["fingerprint"], *problem["also"])}
         known |= keys
         if not keys <= current:
-            edited |= {(problem["path"], rule) for rule in (problem["rule"], *re.split(r"[;,]\s*", problem["related"]))}
+            edited |= {(problem["path"], rule) for rule in (problem["rule"], *re.split(r"[;,]\s*", problem.get("related", "")))}
     visible = {f.fingerprint for f in shown}
     found = []
     for finding in candidates:
         uri = finding.location[0]
         if (policy.decide(finding) in ("block", "would-block") and finding.fingerprint not in visible
                 and finding.fingerprint.partition(":")[0] not in known and (uri, finding.rule) not in edited
-                and uri not in moved and finding.tool not in tools_incomplete
-                and not {(finding.tool, uri), ("compile-db", uri)} & skipped
+                and uri not in moved and covered(skipped, finding.tool, uri)
                 and not any(same_problem(other, finding) for other in shown)):
             found.append((finding, "would-block"))
     return group_problems(found), commit
@@ -648,6 +674,15 @@ def debt_section(findings: List[Finding], max_rules: int = 25) -> List[str]:
         lines.append(f"| {rule} | {len(items)} | {len({f.location[0] for f in items})} | `{uri}:{line}` |")
     if len(ordered) > max_rules:
         lines.append(f"| … {len(ordered) - max_rules} more rules | {sum(len(i) for _, i in ordered[max_rules:])} | | |")
+    syntax = groups.get("ruff/invalid-syntax", [])
+    first = {}
+    for finding in syntax:
+        uri, line = finding.location
+        first[uri] = min(first.get(uri, line), line)
+    if len(syntax) > len(first):
+        examples = ", ".join(f"`{path}:{line}`" for path, line in sorted(first.items())[:5])
+        lines += ["", "Python syntax errors can cause follow-on diagnostics. Check the first error in each file "
+                  f"and rerun Ruff. Start with {examples}."]
     return lines
 
 
@@ -728,6 +763,12 @@ def cmd_gate(args: argparse.Namespace) -> int:
     status = read_json(report_dir / "suppressions.json", [])
     not_analyzed = ts.read_not_analyzed(Path(args.not_analyzed))
 
+    # Passing the health thresholds does not guarantee that every target was covered.
+    health_note = "no analysis failures reported"
+    if health:
+        health_note = f"{len(health)} problem(s), [see below](#analysis-health)"
+    elif not_analyzed:
+        health_note = "passed with [coverage limits](#not-analyzed)"
     health_text = "✅ PASSED" if not health else "❌ FAILED" if health_failed else "⚠️ INCOMPLETE (reported only)"
     quality_text = "❌ FAILED" if quality_failed else "ℹ️ REPORT ONLY" if policy.mode == "report" else "✅ PASSED"
     lines = [
@@ -736,9 +777,7 @@ def cmd_gate(args: argparse.Namespace) -> int:
         f"| Quality gate | {quality_text} | {len(decided['block'])} blocking"
         + (f", {len(decided['would-block'])} would block ({policy.mode} mode)" if policy.mode != "enforce" else "")
         + (f", {len(decided['suppressed'])} suppressed" if decided["suppressed"] else "") + " |",
-        f"| Analysis health | {health_text} | "
-        + (f"{len(health)} problem(s), [see below](#analysis-health)" if health else "the code in scope was analyzed")
-        + " |", "",
+        f"| Analysis health | {health_text} | {health_note} |", "",
         f"Scope: `{args.scope}` · blocking levels: `{', '.join(sorted(policy.levels)) or 'none (report only)'}`"
         f" · mode: `{args.mode}`",
     ]
@@ -746,6 +785,16 @@ def cmd_gate(args: argparse.Namespace) -> int:
     not_built = [entry for entry in not_analyzed if entry[0] == "compile-db"]
     partly = {uri for _, uri, reason in not_analyzed if reason.endswith(ts.PARTLY_PARSED)}
     failures = [entry for entry in not_analyzed if entry[0] != "compile-db" and not entry[2].endswith(ts.PARTLY_PARSED)]
+    coverage = {
+        "cpp_outside_build": len({uri for _, uri, _ in not_built}),
+        "opengrep_partial_files": len(partly),
+        "opengrep_interfile_fallback": any(t == "opengrep" and u == "(flows between files)" for t, u, _ in failures),
+        "failed_tools": sorted({t for t, u, _ in failures if u == "(all files)"}),
+        "failed_files_by_tool": {
+            tool: len({u for t, u, _ in failures if t == tool and not u.startswith("(")})
+            for tool in sorted({t for t, u, _ in failures if not u.startswith("(")})
+        },
+    }
     if failures:
         lines += ["", "> [!WARNING]", f"> **Not analyzed:** {ts.not_analyzed_counts(failures, args.cpp_files)}. "
                   "Findings of these tools are missing there, see [below](#not-analyzed)."]
@@ -820,6 +869,7 @@ def cmd_gate(args: argparse.Namespace) -> int:
         "would_block": [p.lead.rule for p in decided["would-block"]],
         "suppressed": [p.lead.rule for p in decided["suppressed"]],
         "new_in_unchanged_code": [p.lead.rule for p in effects],
+        "coverage": coverage,
         "not_analyzed": len(not_analyzed), "cpp_files": args.cpp_files, "findings_by_rule": by_rule,
     }, indent=2) + "\n", encoding="utf-8")
     # Input of `gandalf publish`, `/gandalf accept` and `--baseline`.

@@ -6,6 +6,8 @@ For developers and repository owners. Maintaining the scanner itself: [MAINTENAN
 - [Where the results are](#where-the-results-are)
 - [What blocks a pull request](#what-blocks-a-pull-request)
 - [Suppressing findings](#suppressing-findings)
+- [Shadow mode, analysis health and exit codes](#shadow-mode-analysis-health-and-exit-codes)
+- [Debian packages](#debian-packages-cligandalf)
 - [Repository configuration (`.scanner.env`)](#repository-configuration-scannerenv)
 - [C/C++ projects with a real build](#cc-projects-with-a-real-build)
 - [Jenkins and local runs](#jenkins-and-local-runs)
@@ -148,6 +150,15 @@ when no C/C++ file at all could be analyzed. Files that fail for older reasons a
 Reports: `summary.md`, `report.html` (filterable, self-contained), `result.json` (machine-readable), `*.sarif`,
 `not-analyzed.tsv`, `not-analyzed-logs/`.
 
+Check `result.json.coverage` alongside `analysis_health`. Even a passing scan can exclude optional files from
+this build (`cpp_outside_build`, out of `cpp_files`), skip individual statements (`opengrep_partial_files`),
+retry without cross-file analysis (`opengrep_interfile_fallback`) or miss files (`failed_files_by_tool`).
+`failed_tools` lists checks that failed across the run. File counts are distinct within each tool and can overlap
+between tools. See `not-analyzed.tsv` for the paths and reasons.
+
+When a scan skips a file, `gandalf publish` leaves existing comments on that path open. A scan-wide failure
+or missing cross-file analysis keeps all unresolved comments open. Explicitly accepted findings still close.
+
 ## Debian packages: `cli/gandalf`
 
 Builds the package from `debian/rules` in a Debian container with its build dependencies, records the compiler calls,
@@ -166,6 +177,7 @@ header is analyzed through the files that include it, directly or through other 
 With `--baseline DIR` (reports of an earlier full scan) the summary of a full scan lists the new and the fixed problems.
 Both scans must have `scope=full` and `analysis_health=passed`. Otherwise the comparison is skipped and `result.json`
 omits the `new` and `fixed` counts. Findings are recognized by their code, so one that only moved is neither.
+Keep `not-analyzed.tsv` with both JSON files. A change in a tool's coverage can otherwise look like a new or fixed finding.
 The package workflow keeps the last result of a branch in the GitHub Actions cache. If the cache is unused for 7 days,
 GitHub deletes it and the next scan starts a new one.
 

@@ -287,6 +287,59 @@ class PolicyTest(unittest.TestCase):
                 self.assertNotIn("fixed", data)
                 self.assertNotIn("new", data)
 
+    def test_repeated_syntax_errors_point_to_first_diagnostic_without_hiding_results(self):
+        self.write("ruff", [result("sample.py", i, "invalid-syntax") for i in (18, 3)])
+        _, summary = self.run_policy("gate", "--scope", "full", "--mode", "report")
+        self.assertIn("Start with `sample.py:3`", summary)
+        self.assertEqual(len(json.loads((self.reports / "problems.json").read_text())), 2)
+
+    def test_passed_scan_distinguishes_coverage_limits_from_failures(self):
+        self.listing.write_text("compile-db\tother.cpp\tnot built\n"
+                                "opengrep\ta.cpp\tparse error at line 1, taint flows may be missed\n"
+                                "opengrep\ta.cpp\tparse error at line 2, taint flows may be missed\n"
+                                "opengrep\t(flows between files)\tcross-file taint analysis stopped\n"
+                                "cppcheck\ta.cpp\ttimeout\n")
+        rc, summary = self.run_policy("gate", "--scope", "full", "--cpp-files", "2")
+        self.assertEqual(rc, 0)
+        self.assertIn("coverage limits", summary)
+        report = json.loads((self.reports / "result.json").read_text())
+        self.assertEqual(report["analysis_health"], "passed")
+        self.assertEqual(report["coverage"], {
+            "cpp_outside_build": 1, "opengrep_partial_files": 1, "opengrep_interfile_fallback": True,
+            "failed_tools": [], "failed_files_by_tool": {"cppcheck": 1},
+        })
+
+    def test_new_and_fixed_counts_only_compare_covered_files_by_tool(self):
+        base = self.ws / "base"
+        scan = ("gate", "--scope", "full", "--mode", "report")
+        self.listing.write_text("compile-db\ta.cpp\tnot built\n")
+        self.write("opengrep", [result("a.cpp", 2, "old")])
+        self.suppress([])
+        self.run_policy(*scan)
+        shutil.copytree(self.reports, base)
+        self.listing.write_text("opengrep\t(flows between files)\tcross-file taint analysis stopped\n")
+        self.write("opengrep", [])
+        self.write("cppcheck", [result("a.cpp", 8, "new")])
+        self.suppress([])
+        _, summary = self.run_policy(*scan, "--baseline", str(base))
+        self.assertIn("0 new, 0 fixed", summary)
+        self.assertIn("earlier coverage", summary)
+        (base / "not-analyzed.tsv").write_text("opengrep\ta.cpp\tpartial\n")
+        self.listing.write_text("cppcheck\tother.cpp\ttimeout\n")
+        _, summary = self.run_policy(*scan, "--baseline", str(base))
+        self.assertIn("1 new, 1 fixed", summary)
+
+    def test_malformed_baseline_never_creates_counts(self):
+        base = self.ws / "base"
+        base.mkdir()
+        (base / "result.json").write_text(json.dumps({"scope": "full", "analysis_health": "passed"}))
+        for raw in (b"\xff", b"{", b"[{}]", b"[null]"):
+            with self.subTest(raw=raw):
+                (base / "problems.json").write_bytes(raw)
+                _, summary = self.run_policy("gate", "--scope", "full", "--baseline", str(base))
+                self.assertIn("Baseline comparison skipped", summary)
+                self.assertNotIn("fixed", json.loads((self.reports / "result.json").read_text()))
+
     def test_bad_baseline_does_not_make_existing_findings_look_new(self):
         base = self.ws / "base"
         base.mkdir()
@@ -322,7 +375,7 @@ class PolicyTest(unittest.TestCase):
         self.assertIn("### Since the last scan of `abc1234`: 1 new, 1 fixed", summary)
         self.assertRegex(summary, r"New:\n\n- `[0-9a-f]{6}` `a.cpp:10` \*\*cppcheck/r4\*\*")
         self.assertIn("- `a.cpp:8` **cppcheck/r2**", summary)
-        self.assertIn("1 earlier finding(s) are in files that could not be analyzed", summary)
+        self.assertIn("1 earlier finding(s) could not be verified", summary)
         self.assertIn("The scanner was updated in between", summary)
         self.assertEqual([json.loads((self.reports / "result.json").read_text())[k] for k in ("new", "fixed")], [1, 1])
 
