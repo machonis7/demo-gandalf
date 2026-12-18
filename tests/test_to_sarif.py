@@ -4,6 +4,7 @@ import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 SPEC = importlib.util.spec_from_file_location(
     "to_sarif", Path(__file__).resolve().parents[1] / ".scanner" / "to_sarif.py"
@@ -95,6 +96,19 @@ class NormalizeAndGateTest(unittest.TestCase):
     def write(self, name, results):
         doc = to_sarif.build_sarif(name, "", {}, results)
         (self.dir / f"{name}.sarif").write_text(json.dumps(doc))
+
+    def test_header_change_preserves_compilation_scope_but_filters_unrelated_opengrep_gaps(self):
+        listing = self.dir / "not-analyzed.tsv"
+        targets = ("compile-db\toptional.cpp\tnot built\n"
+                   "clang-tidy\tcaller.cpp\tcompiler errors\n"
+                   "cppcheck\tcaller.cpp\ttimeout\n"
+                   "opengrep\tconfig.h\tparse error\n"
+                   "opengrep\t(flows between files)\tstopped\n")
+        listing.write_text(targets + "opengrep\tunrelated.py\tparse error\n")
+        with mock.patch.object(to_sarif, "changed_lines", return_value={"config.h": {3}}):
+            self.assertEqual(to_sarif.main(["filter", "--report-dir", str(self.dir), "--diff-base", "main",
+                                            "--not-analyzed", str(listing)]), 0)
+        self.assertEqual(listing.read_text(), targets)
 
     def test_required_tool_needs_valid_output_even_on_success(self):
         listing = self.dir / "not-analyzed.tsv"

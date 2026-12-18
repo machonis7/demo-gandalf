@@ -66,7 +66,10 @@ line added or changed by the pull request (for data-flow findings: any step of t
 | Gitleaks | every secret, also in tests | – | – |
 | jscpd, Vulture, MISRA | – (jscpd with `FAIL_ON_DUPLICATION=true`) | shown | shown |
 
-Anything in tests, fuzzing and examples (`ADVISORY_PATHS`) is a note, except secrets.
+Findings in tests, fuzzing and examples (`ADVISORY_PATHS`) become notes, except secrets. This only changes
+the severity of reported findings. Opengrep 2.1.0 skips `tests/` by default. To include it, define an explicit
+`.semgrepignore` at the repository root and list the paths you want Opengrep to skip. Review the resulting
+scope before adopting this change, as the file replaces Opengrep's built-in ignore list.
 `GATE_LEVELS=error,warning` makes the gate stricter; `GATE_LEVELS=none` turns it into a report.
 
 ## Suppressing findings
@@ -171,6 +174,7 @@ cli/gandalf run path/to/package --diff origin/main   # only what a pull request 
 
 Pull requests without C/C++ changes skip the build. The build runs in a copy, the checkout is not modified. A changed
 header is analyzed through the files that include it, directly or through other headers.
+The coverage summary also includes those files, even when their own lines did not change.
 
 ### What changed since the last full scan
 

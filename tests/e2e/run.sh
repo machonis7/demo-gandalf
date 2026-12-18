@@ -339,6 +339,18 @@ check "analyzer failure is reported separately from findings" test "${rc}" -eq 2
 check "Opengrep failure affects health" grep -qF '(opengrep)' "${REPORTS}/health.tsv"
 check "Bandit failure affects health" grep -qF '(bandit)' "${REPORTS}/health.tsv"
 
+echo "Scenario 17: custom rules survive PR filtering and advisory paths become notes"
+git -C "${WORK}/repo" checkout -q -f -B rule-pipeline origin/main
+# Explicitly include tests. Opengrep's built-in ignore list otherwise skips them.
+printf '# Include the sample test directory\n' > "${WORK}/repo/.semgrepignore"
+for folder in src tests; do
+  mkdir -p "${WORK}/repo/${folder}"
+  cp "${HERE}"/../rules/* "${WORK}/repo/${folder}/"
+done
+git_commit "annotated rule examples in source and test paths"
+policy_scan -e POLICY_LOCKED=true -e GATE_MODE=shadow
+check "custom rule locations and severity in final SARIF" python3 "${HERE}/check_rule_results.py" "${REPORTS}/opengrep.sarif"
+
 if [[ ${FAILURES} -ne 0 ]]; then
   echo "${FAILURES} check(s) failed. Scanner output:"
   cat "${WORK}/scan.log"

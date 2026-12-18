@@ -773,9 +773,13 @@ def cmd_filter(args: argparse.Namespace) -> int:
         # Repository-wide tools (Opengrep) would otherwise list the same unparsable files in every pull request.
         path = Path(args.not_analyzed)
         lines = path.read_text(encoding="utf-8", errors="replace").splitlines(keepends=True)
-        # "(...)" instead of a file name: the entry is about the whole scan.
-        kept_lines = [line for line in lines if len(line.split("\t")) < 2 or line.split("\t")[1].startswith("(")
-                      or line.split("\t")[1] in changes]
+        # C/C++ targets already include the callers of changed headers. Their coverage
+        # matters even when the translation units themselves were not edited.
+        kept_lines = []
+        for line in lines:
+            row = line.split("\t", 2)
+            if len(row) < 2 or row[0] in CPP_TOOLS or row[1].startswith("(") or row[1] in changes:
+                kept_lines.append(line)
         path.write_text("".join(kept_lines), encoding="utf-8")
     return 0
 

@@ -79,7 +79,9 @@ Special cases:
 
 - **Custom rules**: edit `.scanner/rules/*.yaml` (Opengrep/Semgrep syntax). For a rule file `<name>.yaml`, put
   annotated examples in `tests/rules/<name>.<ext>`: `// ruleid: <id>` above lines that must match and `// ok: <id>`
-  above lines that must not. The e2e test runs `opengrep test` on them inside the image. Run the benchmark (or
+  above lines that must not. The e2e test runs `opengrep test` on them inside the image. It also checks the
+  final SARIF for both source and test paths, including rule IDs, line numbers and severity. Update
+  `tests/e2e/check_rule_results.py` for intentional changes to the expected default levels. Run the benchmark (or
   `scripts/scan-local.sh` on a few real projects) to check for new false positives.
 - **Closing a gap found by another tool**: reproduce it in `tests/rules/`, write the rule, check that it fires on the
   original code and stays silent on large projects (v1.4.0: `readlink`/`getpwnam_r` rules, found by comparing with
