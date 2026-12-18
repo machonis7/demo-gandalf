@@ -160,8 +160,9 @@ CLANG_TIDY_WERROR="${CLANG_TIDY_WERROR:-clang-analyzer-*,-clang-analyzer-deadcod
 # clang-tidy: checks promoted to errors (CLANG_TIDY_WERROR) that are reported as warnings: annotated, never blocking.
 # Triage on a large internal C++ repository: unchecked-optional-access does not see through optional wrappers (IsSet()/Get()) or a
 # has_value() kept in a bool (15 of 15 not actionable); signed-char-misuse flags thrift byte fields (13 of 14);
-# cert-flp30-c flags integer loops that also advance a float (assimp: 4 of 4).
-CLANG_TIDY_WARNING_RULES="${CLANG_TIDY_WARNING_RULES:-^(bugprone-unchecked-optional-access|bugprone-signed-char-misuse|cert-str34-c|cert-flp30-c|clang-analyzer-optin\.cplusplus\.VirtualCall)$}"
+# cert-flp30-c/FloatLoopCounter flag integer loops that also advance a float (assimp: 4 of 4); UninitializedObject flags
+# fields that are set later on purpose.
+CLANG_TIDY_WARNING_RULES="${CLANG_TIDY_WARNING_RULES:-^(bugprone-unchecked-optional-access|bugprone-signed-char-misuse|cert-str34-c|cert-flp30-c|clang-analyzer-optin\.cplusplus\.(VirtualCall|UninitializedObject)|clang-analyzer-security\.FloatLoopCounter)$}"
 RUFF_SELECT="${RUFF_SELECT:-E,W,F,B,C90,N,UP,SIM}"
 # Ruff: crashes and real bugs block; everything else selected is a warning; style/opinions are notes.
 RUFF_BLOCKING_RULES="${RUFF_BLOCKING_RULES:-^(E9|F63|F7|F82|B006|B012|B023|B026)}"
@@ -170,7 +171,7 @@ RUFF_ADVISORY_RULES="${RUFF_ADVISORY_RULES:-^(E|W|N|UP|SIM|C9|I|F401|F403|F405|F
 BANDIT_WARNING_RULES="${BANDIT_WARNING_RULES:-^(B324)$}"
 # ShellCheck: error-level findings block, plus destructive/unchecked commands listed here.
 SHELLCHECK_BLOCKING_RULES="${SHELLCHECK_BLOCKING_RULES:-^SC(2114|2115|2164|2294)$}"
-SHELLCHECK_ADVISORY_RULES="${SHELLCHECK_ADVISORY_RULES:-^SC(1090|1091)$}"
+SHELLCHECK_ADVISORY_RULES="${SHELLCHECK_ADVISORY_RULES:-^SC(1090|1091|2148)$}"
 # Opengrep: rules with severity ERROR block; community rules listed here are raised to error.
 OPENGREP_BLOCKING_RULES="${OPENGREP_BLOCKING_RULES:-^(bash\.curl\.security\.|c\.lang\.security\.(use-after-free|function-use-after-free)$)}"
 # Cppcheck: member initialization checks are reported as notes. Cppcheck gets the include directories of internal

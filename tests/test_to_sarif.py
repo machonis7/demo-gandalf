@@ -136,6 +136,22 @@ class NormalizeAndGateTest(unittest.TestCase):
         entries = [("opengrep", "(flows between files)", "stopped"), ("opengrep", "a.c", "parse error")]
         self.assertEqual(to_sarif.not_analyzed_counts(entries, 0), "opengrep flows between files · opengrep 1 file")
 
+    def test_clang_tidy_path_and_assertions(self):
+        (self.dir / "a.cpp").write_text("void f(int *p) {\n  my_assert(p);\n  use(*p);\n  if (p) go();\n  use(*p);\n}\n")
+        rule = "[clang-analyzer-core.NullDereference,-warnings-as-errors]"
+        text = "".join(f"{self.dir}/a.cpp:{line}:3: {text}\n" for line, text in (
+            (3, f"error: Dereference of null pointer {rule}"), (2, "note: Assuming 'p' is null"),
+            (1, "note: expanded from macro 'my_assert'"), (3, "note: Dereference of null pointer"),
+            (5, f"error: Dereference of null pointer {rule}"), (4, "note: Assuming 'p' is null"), (4, "note: Taking false branch")))
+        first, second = to_sarif.convert_clang_tidy(text, self.dir)["runs"][0]["results"]
+        self.assertEqual((first["level"], second["level"]), ("warning", "error"))
+        self.assertIn("only if an assertion fails", first["message"]["text"])
+        steps = second["codeFlows"][0]["threadFlows"][0]["locations"]
+        self.assertEqual([s["location"]["message"]["text"] for s in steps], ["Assuming 'p' is null", "Taking false branch"])
+        # A change in a branch on the path does not bring up an old finding.
+        data = {"runs": [{"results": [second]}]}
+        self.assertEqual(to_sarif.filter_report(data, {"a.cpp": {4}}, "lines", False), (1, 0))
+
     def test_rule_level_override(self):
         normalize = ["normalize", "--report-dir", str(self.dir), "--rule-level", "ruff:^(E|W)=note"]
         def levels():

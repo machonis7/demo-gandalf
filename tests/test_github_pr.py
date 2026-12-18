@@ -21,7 +21,7 @@ COMMIT = "a" * 40
 def problem(number, state="would-block", **extra):
     return {"id": f"{number:06x}", "state": state, "path": "src/a.c", "line": 10 + number, "rule": "cppcheck/leak",
             "message": "Memory leak: std::vector<int>", "related": "", "fingerprint": f"{number:06x}0123456789", "also": [],
-            "reason": "", "secret": False, **extra}
+            "reason": "", "secret": False, "steps": ["src/a.c:9: 'p' initialized here", "src/a.c:11: leaked"], **extra}
 
 
 class FakeGitHub(github_pr.GitHub):
@@ -94,6 +94,7 @@ class PublishTest(unittest.TestCase):
         self.assertEqual((len(self.github.issue), len(self.github.review)), (1, 2))
         self.assertIn("std::vector&lt;int>", self.github.review[0]["body"])
         self.assertIn("/gandalf accept 000001 ", self.github.review[0]["body"])
+        self.assertIn("src/a.c:9: 'p' initialized here", self.github.review[0]["body"])
         self.publish([problem(1), problem(2), problem(3)])
         self.assertEqual((len(self.github.issue), len(self.github.review)), (1, 3))
         self.assertEqual(self.github.count("POST", "pulls/5/reviews"), 2)

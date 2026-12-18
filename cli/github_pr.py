@@ -110,6 +110,8 @@ def accept_hint(problem: Dict[str, Any]) -> str:
 def comment_body(problem: Dict[str, Any]) -> str:
     label = "❌ **Blocking**" if problem["state"] == "block" else "⚠️ **Would block once enforced**"
     lines = [f"<!-- gandalf:{problem['fingerprint']} open -->", f"{label} · `{problem['rule']}`", "", plain(problem["message"])]
+    if problem.get("steps"):
+        lines += ["", "<details><summary>How it happens</summary>", "", "```", *problem["steps"], "```", "", "</details>"]
     if problem["related"]:
         lines += ["", f"<sub>also: {problem['related']}</sub>"]
     if problem["secret"]:

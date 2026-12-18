@@ -54,5 +54,5 @@ jobs:
           SCAN_WORKFLOW: ${{ inputs.scan-workflow }}
           APP_TOKEN: ${{ secrets.token != '' }}
         run: |
-          [[ "${APP_TOKEN}" == "true" ]] && SCAN_WORKFLOW=""  # its commit starts the scan
+          [[ "${APP_TOKEN}" == "true" ]] && export SCAN_WORKFLOW=""  # its commit starts the scan
           python3 cli/github_pr.py

@@ -29,6 +29,11 @@ CLANG_TIDY_RE = re.compile(
     r"(?P<severity>warning|error|note):\s+(?P<message>.+?)\s+"
     r"\[(?P<rule>[^\]]+)\]\s*$"
 )
+CLANG_NOTE_RE = re.compile(r"^(?P<file>.+?):(?P<line>\d+):(?P<col>\d+):\s+note:\s+(?P<message>.+?)\s*$")
+# Assertion handlers that return (assimp: ai_assert) look to the analyzer like a program that continues after the check.
+ASSERT_CALL_RE = re.compile(r"\b\w*assert\w*\s*\(", re.IGNORECASE)
+ASSUMED_NULL_RE = re.compile(r"^Assuming .*\b(is null|is equal to null|value is null|condition is false|is false)\b")
+MAX_PATH_STEPS = 60
 VULTURE_RE = re.compile(
     r"^(?P<file>.+?):(?P<line>\d+): (?P<message>.+?) "
     r"\((?P<confidence>\d+)% confidence(?:, (?P<size>\d+) lines?)?\)\s*$"
@@ -192,11 +197,20 @@ def convert_clang_tidy(raw_text: str, workspace: Path) -> Dict[str, Any]:
     rules: Dict[str, Dict[str, Any]] = {}
     results: List[Dict[str, Any]] = []
     seen: Set[Tuple[Any, ...]] = set()
+    steps: Optional[List[Dict[str, Any]]] = None  # path of the finding the following notes belong to
 
     for line in raw_text.splitlines():
         match = CLANG_TIDY_RE.match(line.strip())
         if not match or match.group("severity") == "note":
+            note = CLANG_NOTE_RE.match(line)
+            if note and steps is not None and len(steps) < MAX_PATH_STEPS \
+                    and not note.group("message").startswith("expanded from macro"):
+                step = make_location(normalize_uri(note.group("file"), workspace), int(note.group("line")),
+                                     int(note.group("col")))
+                step["message"] = {"text": note.group("message")}
+                steps.append(step)
             continue
+        steps = None
 
         raw_rule = match.group("rule")
         rule_id = raw_rule.split(",")[0].strip()
@@ -234,8 +248,36 @@ def convert_clang_tidy(raw_text: str, workspace: Path) -> Dict[str, Any]:
                 "locations": [make_location(uri, start_line, start_col)],
             }
         )
+        steps = results[-1]["steps"] = []
 
+    sources: Dict[str, List[str]] = {}
+    for result in results:
+        path = result.pop("steps")
+        if result["level"] == "error" and contradicts_assertion(result["message"]["text"], path, workspace, sources):
+            result["level"] = "warning"
+            result["message"]["text"] += " (only if an assertion fails)"
+        if path:
+            result["codeFlows"] = [{"threadFlows": [{"locations": [{"location": step} for step in path]}]}]
     return build_sarif("clang-tidy", "https://clang.llvm.org/extra/clang-tidy/", rules, results)
+
+
+def contradicts_assertion(message: str, path: List[Dict[str, Any]], workspace: Path, sources: Dict[str, List[str]]) -> bool:
+    """A null pointer that is only possible when an assertion on the path fails: the developer excluded it."""
+    if "null" not in message:
+        return False
+    for step in path:
+        if not ASSUMED_NULL_RE.search(step["message"]["text"]):
+            continue
+        phys = step["physicalLocation"]
+        uri, line = phys["artifactLocation"]["uri"], phys["region"]["startLine"]
+        if uri not in sources:
+            try:
+                sources[uri] = (workspace / uri).read_text(encoding="utf-8", errors="replace").splitlines()
+            except OSError:
+                sources[uri] = []
+        if line <= len(sources[uri]) and ASSERT_CALL_RE.search(sources[uri][line - 1]):
+            return True
+    return False
 
 
 def iter_json_arrays(raw_text: str) -> Iterator[Dict[str, Any]]:
@@ -621,8 +663,12 @@ def parse_unified_diff(diff_text: str) -> LineMap:
     return lines
 
 
-def result_is_new(result: Dict[str, Any], changes: LineMap, scope: str) -> bool:
-    for phys in iter_physical_locations(result):
+def result_is_new(result: Dict[str, Any], changes: LineMap, scope: str, flows: bool = True) -> bool:
+    """flows: a changed step of the data flow is enough. Not for clang-tidy: its paths pass through any branch, and
+    touching one would report old findings."""
+    places = iter_physical_locations(result) if flows else (
+        loc["physicalLocation"] for loc in result.get("locations") or [] if loc.get("physicalLocation"))
+    for phys in places:
         uri = (phys.get("artifactLocation") or {}).get("uri")
         if uri not in changes:
             continue
@@ -636,12 +682,12 @@ def result_is_new(result: Dict[str, Any], changes: LineMap, scope: str) -> bool:
     return False
 
 
-def filter_report(data: Dict[str, Any], changes: LineMap, scope: str) -> Tuple[int, int]:
+def filter_report(data: Dict[str, Any], changes: LineMap, scope: str, flows: bool = True) -> Tuple[int, int]:
     total = kept = 0
     for run in data["runs"]:
         results = run.get("results") or []
         total += len(results)
-        run["results"] = [r for r in results if result_is_new(r, changes, scope)]
+        run["results"] = [r for r in results if result_is_new(r, changes, scope, flows)]
         kept += len(run["results"])
     return total, kept
 
@@ -661,7 +707,7 @@ def cmd_filter(args: argparse.Namespace) -> int:
         write_sarif(full_dir / f"{path.stem}.json", data)
         if path.stem in exempt:
             continue
-        total, kept = filter_report(data, changes, args.scope)
+        total, kept = filter_report(data, changes, args.scope, path.stem != "clang-tidy")
         print(f"filter: {path.stem}: {kept}/{total} result(s) touch changed {args.scope}")
         write_sarif(path, data)
     if args.not_analyzed and Path(args.not_analyzed).is_file():

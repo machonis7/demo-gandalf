@@ -65,6 +65,21 @@ class Finding(NamedTuple):
         return (self.result.get("partialFingerprints") or {}).get(FINGERPRINT_KEY, "")
 
     @property
+    def steps(self) -> List[Tuple[str, int, str]]:
+        """How the program gets there, as (file, line, text)."""
+        flow = next(iter(self.result.get("codeFlows") or []), {})
+        thread = next(iter(flow.get("threadFlows") or []), {})
+        steps = []
+        for step in thread.get("locations") or []:
+            location = step.get("location") or {}
+            phys = location.get("physicalLocation") or {}
+            text = (location.get("message") or {}).get("text") or ""
+            if text and phys:
+                steps.append(((phys.get("artifactLocation") or {}).get("uri") or "?",
+                              int((phys.get("region") or {}).get("startLine") or 1), " ".join(text.split())))
+        return steps
+
+    @property
     def suppression(self) -> str:
         """Reason of the .gandalf.yml entry accepting this finding ("" when it is open)."""
         return next((s.get("justification") or "accepted" for s in self.result.get("suppressions") or []
@@ -358,6 +373,9 @@ QUOTED_NAME_RE = re.compile(r"'([A-Za-z_][\w.:>-]*)'")
 CPPCHECK_NAME_RE = re.compile(r":\s([A-Za-z_][\w.:>-]*)$")
 TOOL_ORDER = ("gitleaks", "clang-tidy", "cppcheck", "opengrep")
 NEARBY_LINES = 3
+# Steps that only repeat the control flow; the ones left explain the values.
+PLAIN_STEP_RE = re.compile(r"^(Taking (true|false) branch|Entered call from|Entering loop body|Loop |Control jumps|Looping back)")
+MAX_COMMENT_STEPS = 8
 
 
 class Problem(NamedTuple):
@@ -428,6 +446,11 @@ def related(problem: Problem) -> str:
     lines = sorted({f.location[1] for f in problem.findings} - {lead.location[1]})
     places = f"line{'s' if len(lines) > 1 else ''} {', '.join(map(str, lines))}" if lines else ""
     return "; ".join(part for part in (places, ", ".join(rules)) if part)
+
+
+def short_path(finding: Finding) -> List[str]:
+    steps = [f"{uri}:{line}: {text}" for uri, line, text in finding.steps if not PLAIN_STEP_RE.match(text)]
+    return steps[-MAX_COMMENT_STEPS:] if len(steps) > 1 else []
 
 
 def describe(problem: Problem) -> str:
@@ -625,7 +648,7 @@ def cmd_gate(args: argparse.Namespace) -> int:
         "id": p.id, "state": p.state, "path": p.lead.location[0], "line": p.lead.location[1], "rule": p.lead.rule,
         "message": p.lead.message, "related": related(p), "fingerprint": p.lead.fingerprint,
         "also": [f.fingerprint for f in p.findings[1:]], "reason": p.lead.suppression,
-        "secret": p.lead.tool in SECRET_TOOLS,
+        "secret": p.lead.tool in SECRET_TOOLS, "steps": short_path(p.lead),
     } for p in problems], indent=2) + "\n", encoding="utf-8")
     return code
 
@@ -704,6 +727,7 @@ function row(f){const d=el('details'),s=el('summary');s.append(el('b',f.state,f.
 d.append(s);d.ontoggle=()=>{if(d.dataset.open)return;d.dataset.open=1;
 if(f.reason)d.append(el('p','','Accepted: '+f.reason));
 if(f.code){const p=el('pre');f.code.forEach((t,i)=>{const n=f.first+i;p.append(el(n===f.line?'mark':'span','',String(n).padStart(6)+'  '+t),'\\n')});d.append(p)}
+if(f.steps)d.append(el('p','dim','How the program gets there:'),el('pre','',f.steps.join('\n')));
 if(f.also)d.append(el('p','dim','Same problem, line and rule:'),el('pre','',f.also.join('\n')));
 if(f.yaml)d.append(el('p','dim','Not a defect? Entry for .gandalf.yml:'),el('pre','',f.yaml))};return d}
 ['q','state','tool','level'].forEach(i=>$(i).addEventListener('input',()=>{shown=200;draw()}));
@@ -733,6 +757,8 @@ def cmd_html(args: argparse.Namespace) -> int:
                                 "line": line, "message": finding.message, "state": state}
         if finding.suppression:
             item["reason"] = finding.suppression
+        if len(finding.steps) > 1:
+            item["steps"] = [f"{path}:{number}: {text}" for path, number, text in finding.steps]
         if len(problem.findings) > 1:
             item["also"] = [f"{f.location[1]}: {f.rule}: {f.message}" for f in problem.findings[1:]]
         if finding.tool not in SECRET_TOOLS:

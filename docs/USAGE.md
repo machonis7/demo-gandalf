@@ -99,6 +99,8 @@ suppressions:
 * Full scans list entries whose finding is gone (`stale`) or whose date has passed (`expired`). An entry for a
   file that could not be analyzed is not called stale.
 * Accepted findings stay in the SARIF reports (`suppressions`) and in `report.html`.
+* A null pointer that clang can only reach by assuming that an `assert`-like macro failed is a warning: write
+  `assert(p != nullptr)` where the code guarantees it, and the finding does not block.
 * Findings of several tools about one defect (same file, at most 3 lines apart, same kind, same variable) are shown as
   one problem; the other rules and lines are listed with it.
 
@@ -185,7 +187,7 @@ job summary.
 | `RUFF_ADVISORY_RULES` | style, naming, imports, complexity, opinionated Bugbear | Ruff rule-id regex reported as note |
 | `BANDIT_WARNING_RULES` | `^(B324)$` | Bandit rules never above warning (high severity otherwise blocks) |
 | `SHELLCHECK_BLOCKING_RULES` | `^SC(2114\|2115\|2164\|2294)$` | ShellCheck warnings raised to error |
-| `SHELLCHECK_ADVISORY_RULES` | `^SC(1090\|1091)$` | ShellCheck checks reported as note |
+| `SHELLCHECK_ADVISORY_RULES` | `^SC(1090\|1091\|2148)$` | ShellCheck checks reported as note |
 | `OPENGREP_BLOCKING_RULES` | `curl \| bash`, C use-after-free | Opengrep rules raised to error (rules with severity ERROR always block) |
 | `SHELLCHECK_SEVERITY` | `info` | Minimum ShellCheck severity reported |
 | `VULTURE_MIN_CONFIDENCE` | `60` | Vulture threshold |
