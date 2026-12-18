@@ -668,7 +668,9 @@ def cmd_filter(args: argparse.Namespace) -> int:
         # Repository-wide tools (Opengrep) would otherwise list the same unparsable files in every pull request.
         path = Path(args.not_analyzed)
         lines = path.read_text(encoding="utf-8", errors="replace").splitlines(keepends=True)
-        kept_lines = [line for line in lines if len(line.split("\t")) < 2 or line.split("\t")[1] in changes]
+        # "(...)" instead of a file name: the entry is about the whole scan.
+        kept_lines = [line for line in lines if len(line.split("\t")) < 2 or line.split("\t")[1].startswith("(")
+                      or line.split("\t")[1] in changes]
         path.write_text("".join(kept_lines), encoding="utf-8")
     return 0
 
@@ -703,7 +705,10 @@ def not_analyzed_counts(entries: List[Tuple[str, str, str]], cpp_files: int) -> 
         files.setdefault(tool, set()).add(uri)
     parts = []
     for tool in sorted(files):
-        count = len(files[tool])
+        parts += [f"{tool} {uri.strip('()')}" for uri in sorted(files[tool]) if uri.startswith("(")]
+        count = sum(1 for uri in files[tool] if not uri.startswith("("))
+        if not count:
+            continue
         if tool in CPP_TOOLS and cpp_files:
             parts.append(f"{tool} {count} of {cpp_files} C/C++ files ({round(100 * count / cpp_files)} %)")
         else:

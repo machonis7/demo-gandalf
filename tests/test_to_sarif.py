@@ -132,6 +132,10 @@ class NormalizeAndGateTest(unittest.TestCase):
         self.assertEqual(uris("--keep-untracked", "gitleaks"), [["src/a.c"], ["contrib/key", "deleted.key"]])
         self.assertEqual(uris(), [["src/a.c"], ["contrib/key"]])
 
+    def test_entry_about_the_whole_scan_is_not_counted_as_a_file(self):
+        entries = [("opengrep", "(flows between files)", "stopped"), ("opengrep", "a.c", "parse error")]
+        self.assertEqual(to_sarif.not_analyzed_counts(entries, 0), "opengrep flows between files · opengrep 1 file")
+
     def test_rule_level_override(self):
         normalize = ["normalize", "--report-dir", str(self.dir), "--rule-level", "ruff:^(E|W)=note"]
         def levels():

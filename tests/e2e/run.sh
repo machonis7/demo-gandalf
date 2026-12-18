@@ -260,6 +260,9 @@ rm "${WORK}/repo/.gandalf.yml.bak"
 git_commit "accept with a reason"
 policy_scan -e POLICY_LOCKED=true
 check "accepted findings do not block (exit 0)" test "${rc}" -eq 0
+policy_scan -e POLICY_LOCKED=true -e OPENGREP_TIMEOUT=0.1
+check "cross-file analysis that takes too long is listed" grep -q 'cross-file taint analysis stopped' "${REPORTS}/not-analyzed.tsv"
+check "and repeated file by file" test -s "${REPORTS}/opengrep.sarif"
 git -C "${WORK}/repo" checkout -q -B secret origin/main
 cp "${HERE}/pr/app/api.py" "${WORK}/repo/removed.py"
 git_commit "add a password"

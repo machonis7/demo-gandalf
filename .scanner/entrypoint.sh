@@ -41,7 +41,7 @@
 #   Severity tuning (regexes over rule ids, see docs/USAGE.md):
 #     CLANG_TIDY_WERROR, CLANG_TIDY_WARNING_RULES, CPPCHECK_ADVISORY_RULES, RUFF_BLOCKING_RULES, RUFF_ADVISORY_RULES, BANDIT_WARNING_RULES,
 #     SHELLCHECK_BLOCKING_RULES, SHELLCHECK_ADVISORY_RULES, OPENGREP_BLOCKING_RULES
-#   Tool tuning: CLANG_TIDY_CHECKS, RUFF_SELECT, VULTURE_MIN_CONFIDENCE, OPENGREP_INTERFILE_DEPTH, SHELLCHECK_SEVERITY
+#   Tool tuning: CLANG_TIDY_CHECKS, RUFF_SELECT, VULTURE_MIN_CONFIDENCE, OPENGREP_INTERFILE_DEPTH, OPENGREP_TIMEOUT, SHELLCHECK_SEVERITY
 #
 # Single findings are accepted in .gandalf.yml (docs/USAGE.md "Suppressing findings").
 # Exit codes: 0 passed, 1 quality gate failed, 2 analysis failed, 3 invalid configuration.
@@ -95,11 +95,11 @@ CONFIG_FILE="${SCANNER_CONFIG_FILE:-.scanner.env}"
 CONFIG_KEYS=" GATE_MODE ENFORCED_RULES HEALTH_GATE GATE_LEVELS ADVISORY_TOOLS FAIL_ON_DUPLICATION ENABLE_MISRA COMPILE_COMMANDS_DIR EXCLUDE_DIRS
   EXCLUDE_EXTENSIONS SCANNER_JOBS CLANG_TIDY_MAX_MEM_MB CPPCHECK_FILE_TIMEOUT CLANG_TIDY_FILE_TIMEOUT CDB_SRC_PREFIX SYSROOT_INCLUDE_DIR
   ADVISORY_PATHS CLANG_TIDY_CHECKS CLANG_TIDY_WERROR CLANG_TIDY_WARNING_RULES RUFF_SELECT RUFF_ADVISORY_RULES CPPCHECK_ADVISORY_RULES CPPCHECK_WARNING_RULES
-  VULTURE_MIN_CONFIDENCE OPENGREP_INTERFILE_DEPTH SHELLCHECK_SEVERITY RUFF_BLOCKING_RULES BANDIT_WARNING_RULES
+  VULTURE_MIN_CONFIDENCE OPENGREP_INTERFILE_DEPTH OPENGREP_TIMEOUT SHELLCHECK_SEVERITY RUFF_BLOCKING_RULES BANDIT_WARNING_RULES
   SHELLCHECK_BLOCKING_RULES SHELLCHECK_ADVISORY_RULES OPENGREP_BLOCKING_RULES "
 CONFIG_KEYS="${CONFIG_KEYS//$'\n'/ }"  # every key needs a blank on both sides for the lookup below
 # The only settings .scanner.env may change when the policy is central (POLICY_LOCKED=true).
-UNLOCKED_KEYS=" FAIL_ON_DUPLICATION ENABLE_MISRA COMPILE_COMMANDS_DIR EXCLUDE_DIRS EXCLUDE_EXTENSIONS SCANNER_JOBS CLANG_TIDY_MAX_MEM_MB CPPCHECK_FILE_TIMEOUT CLANG_TIDY_FILE_TIMEOUT CDB_SRC_PREFIX SYSROOT_INCLUDE_DIR OPENGREP_INTERFILE_DEPTH "
+UNLOCKED_KEYS=" FAIL_ON_DUPLICATION ENABLE_MISRA COMPILE_COMMANDS_DIR EXCLUDE_DIRS EXCLUDE_EXTENSIONS SCANNER_JOBS CLANG_TIDY_MAX_MEM_MB CPPCHECK_FILE_TIMEOUT CLANG_TIDY_FILE_TIMEOUT CDB_SRC_PREFIX SYSROOT_INCLUDE_DIR OPENGREP_INTERFILE_DEPTH OPENGREP_TIMEOUT "
 CONFIG_SOURCE="defaults"
 load_config() {
   local content="" line key value
@@ -185,7 +185,9 @@ CPPCHECK_WARNING_RULES="${CPPCHECK_WARNING_RULES:-^(dangerousTypeCast|nullPointe
 CPPCHECK_PARSE_FAILURE_RULES='^(syntaxError|internalAstError|unknownMacro|cppcheckError)$'
 ADVISORY_PATHS="${ADVISORY_PATHS-(^|/)(tests?|testing|testdata|fuzz|fuzzing|examples?|benchmarks?)/|(^|/)test_[^/]*\.py\$|_test\.(py|c|cc|cpp)\$}"
 VULTURE_MIN_CONFIDENCE="${VULTURE_MIN_CONFIDENCE:-60}"
-OPENGREP_INTERFILE_DEPTH="${OPENGREP_INTERFILE_DEPTH:-5}"
+# libtiff (147 C files, 8 CPUs): depth 2 takes 11 s and 0.8 GB, depth 3 60 s and 2.4 GB, depth 5 does not finish.
+OPENGREP_INTERFILE_DEPTH="${OPENGREP_INTERFILE_DEPTH:-2}"
+OPENGREP_TIMEOUT="${OPENGREP_TIMEOUT:-600}"
 SHELLCHECK_SEVERITY="${SHELLCHECK_SEVERITY:-info}"
 
 CLANG_TIDY_MAX_MEM_MB="${CLANG_TIDY_MAX_MEM_MB:-0}"
@@ -570,15 +572,25 @@ fi
 # ---------------------------------------------------------------------------
 if [[ $(( ${#CPP_FILES[@]} + ${#PY_FILES[@]} + ${#SH_FILES[@]} )) -gt 0 ]]; then
   log "[Taint] Opengrep cross-file taint analysis (repository-wide)"
-  OG_ARGS=(scan --quiet --enable-interfile --interfile-depth "${OPENGREP_INTERFILE_DEPTH}" -j "${JOBS}" --timeout 60
-           --config "${RULES_DIR}")
+  OG_ARGS=(scan --quiet -j "${JOBS}" --timeout 60 --config "${RULES_DIR}" "--sarif-output=${REPORT_DIR}/opengrep.sarif")
   [[ -d "${WORKSPACE}/.opengrep" ]] && OG_ARGS+=(--config "${WORKSPACE}/.opengrep")
   for dir in "${EXCLUDES[@]}"; do [[ -n "${dir}" ]] && OG_ARGS+=(--exclude "${dir}"); done
-  opengrep "${OG_ARGS[@]}" "--sarif-output=${REPORT_DIR}/opengrep.sarif" "${WORKSPACE}" > "${TMP_DIR}/opengrep.txt" 2>&1
+  timeout --kill-after=10 "${OPENGREP_TIMEOUT}" opengrep "${OG_ARGS[@]}" --enable-interfile \
+    --interfile-depth "${OPENGREP_INTERFILE_DEPTH}" "${WORKSPACE}" > "${TMP_DIR}/opengrep.txt" 2>&1
   OG_RC=$?
+  if [[ ${OG_RC} -eq 124 || ${OG_RC} -ge 128 ]]; then
+    reason="cross-file taint analysis stopped after ${OPENGREP_TIMEOUT}s"
+    [[ ${OG_RC} -ne 124 ]] && reason="cross-file taint analysis crashed or out of memory (exit ${OG_RC})"
+    echo "::warning::Opengrep: ${reason}; repeated file by file."
+    printf "opengrep\t(flows between files)\t%s\n" "${reason}" >> "${NOT_ANALYZED}"
+    rm -f "${REPORT_DIR}/opengrep.sarif"
+    opengrep "${OG_ARGS[@]}" "${WORKSPACE}" > "${TMP_DIR}/opengrep.txt" 2>&1
+    OG_RC=$?
+  fi
   if [[ ${OG_RC} -ne 0 && ${OG_RC} -ne 1 ]]; then
     echo "::warning::Opengrep exited with code ${OG_RC}"
     tail -n 20 "${TMP_DIR}/opengrep.txt"
+    printf "opengrep\t(all files)\texited with code %s\n" "${OG_RC}" >> "${NOT_ANALYZED}"
   fi
 fi
 

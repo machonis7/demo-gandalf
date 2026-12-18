@@ -189,7 +189,8 @@ job summary.
 | `OPENGREP_BLOCKING_RULES` | `curl \| bash`, C use-after-free | Opengrep rules raised to error (rules with severity ERROR always block) |
 | `SHELLCHECK_SEVERITY` | `info` | Minimum ShellCheck severity reported |
 | `VULTURE_MIN_CONFIDENCE` | `60` | Vulture threshold |
-| `OPENGREP_INTERFILE_DEPTH` | `5` | Call hops followed by cross-file taint analysis |
+| `OPENGREP_INTERFILE_DEPTH` | `2` | Call hops followed by cross-file taint analysis; time and memory grow fast with it |
+| `OPENGREP_TIMEOUT` | `600` | Seconds for the cross-file analysis; then it is repeated file by file and listed as *not analyzed* |
 
 Native tool configuration in the repository is respected as well: `.clang-tidy`, `ruff.toml`/`[tool.ruff]`,
 `[tool.bandit]`, `.gitleaks.toml` (replaces the scanner's Gitleaks rules), `.opengrep/` (additional Opengrep
