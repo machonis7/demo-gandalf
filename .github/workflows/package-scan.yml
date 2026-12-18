@@ -2,7 +2,7 @@
 #
 # Caller in the product repository: templates/gandalf-package.yml
 #
-#   pull request  changes only: annotations, one comment that is updated, job summary, reports as artifact
+#   pull request  changes only: one summary comment that is updated, comments on changed lines, reports as artifact
 #   push to main  whole package: report of the existing debt, findings never fail it
 #
 # Nothing here needs GitHub Code Security: it works the same in private repositories.
@@ -27,6 +27,14 @@ on:
         description: JSON list of runner labels
         type: string
         default: '["self-hosted", "gandalf"]'
+      pull-request:
+        description: "Started by hand or by /gandalf accept: number of the pull request to scan"
+        type: string
+        default: ""
+      line-comments:
+        description: "New comments on changed lines per scan; 0: only the summary comment"
+        type: number
+        default: 10
       jobs:
         description: "Parallel jobs (0: CPUs of the builder)"
         type: number
@@ -46,8 +54,8 @@ jobs:
       contents: read
       pull-requests: write
     concurrency:
-      group: gandalf-${{ github.event.pull_request.number || github.ref }}
-      cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+      group: gandalf-${{ github.event.pull_request.number || inputs.pull-request || github.ref }}
+      cancel-in-progress: ${{ github.event_name == 'pull_request' || inputs.pull-request != '' }}
     defaults:
       run:
         shell: bash
@@ -75,7 +83,13 @@ jobs:
           MODE: ${{ inputs.mode }}
           JOBS: ${{ inputs.jobs }}
           BASE: ${{ github.base_ref }}
+          NUMBER: ${{ inputs.pull-request }}
+          GH_TOKEN: ${{ github.token }}
         run: |
+          if [[ -z "${BASE}" && -n "${NUMBER}" ]]; then
+            BASE="$(gh api "repos/${GITHUB_REPOSITORY}/pulls/${NUMBER}" --jq .base.ref)"
+          fi
+          unset GH_TOKEN  # not for the build
           export GANDALF_WORKSPACE="${GANDALF_WORKSPACE:-${HOME}/.cache/gandalf}"
           name="$(head -n 1 package/debian/changelog | cut -d ' ' -f 1)"
           echo "reports=${GANDALF_WORKSPACE}/GANDALF/${name}/$(git -C package rev-parse --short HEAD)" >> "${GITHUB_OUTPUT}"
@@ -95,31 +109,20 @@ jobs:
           path: ${{ steps.scan.outputs.reports }}
           if-no-files-found: warn
 
-      - name: Job summary and pull request comment
+      - name: Job summary and pull request comments
         if: always() && steps.scan.outputs.reports != ''
         env:
           GH_TOKEN: ${{ github.token }}
           REPORTS: ${{ steps.scan.outputs.reports }}
           REPORT_URL: ${{ steps.upload.outputs.artifact-url }}
-          NUMBER: ${{ github.event.pull_request.number }}
+          NUMBER: ${{ github.event.pull_request.number || inputs.pull-request }}
+          LINE_COMMENTS: ${{ inputs.line-comments }}
         run: |
           [[ -s "${REPORTS}/summary.md" ]] || exit 0
-          {
-            echo "<!-- gandalf-report -->"
-            head -c 60000 "${REPORTS}/summary.md"
-            echo
-            echo "[Full report (report.html, SARIF, logs)](${REPORT_URL}) · commit $(git -C package rev-parse --short HEAD)"
-          } > comment.md
-          cat comment.md >> "${GITHUB_STEP_SUMMARY}"
+          head -c 900000 "${REPORTS}/summary.md" >> "${GITHUB_STEP_SUMMARY}"
           [[ -n "${NUMBER}" ]] || exit 0
-          comments="repos/${GITHUB_REPOSITORY}/issues/${NUMBER}/comments"
-          id="$(gh api --paginate "${comments}" \
-            --jq '.[] | select(.user.type == "Bot" and (.body | startswith("<!-- gandalf-report -->"))) | .id' | head -n 1)"
-          if [[ -n "${id}" ]]; then
-            gh api --method PATCH "repos/${GITHUB_REPOSITORY}/issues/comments/${id}" -F body=@comment.md --silent
-          else
-            gh api --method POST "${comments}" -F body=@comment.md --silent
-          fi
+          export GANDALF_WORKSPACE="${GANDALF_WORKSPACE:-${HOME}/.cache/gandalf}"
+          gandalf/cli/gandalf publish package --pr "${NUMBER}" --report-url "${REPORT_URL}" --line-comments "${LINE_COMMENTS}"
 
       - name: Result
         if: always()

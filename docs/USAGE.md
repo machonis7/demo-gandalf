@@ -69,28 +69,38 @@ Anything in tests, fuzzing and examples (`ADVISORY_PATHS`) is a note, except sec
 
 ## Suppressing findings
 
-Fix the code when possible. A false positive or an accepted risk is accepted in **`.gandalf.yml`** in the repository
-root, without comments in the code. The summary of every pull request contains the ready entry for each finding
-(*Not a defect?*); paste it, write the reason and commit it to the same pull request:
+Comment on the pull request with the id of the finding and the reason (package scans, see
+[`templates/gandalf-accept.yml`](../templates/gandalf-accept.yml)):
+
+```
+/gandalf accept f98b5b only the base class part is moved
+/gandalf accept f98b5b 71ac74 both values are checked by the caller
+```
+
+The bot commits the entry to `.gandalf.yml` on the pull request branch and starts the scan again, so the reason is part
+of the review. Run `git pull` before the next push. Only people with write access can do this; in pull requests from
+forks add the entry by hand. The summary contains it, ready to copy:
 
 ```yaml
 version: 1
 suppressions:
-  - rule: "clang-tidy/bugprone-sizeof-expression"
-    path: "src/keys.cpp"
-    fingerprint: "8b71f2a39c421e80"
-    reason: "array of two shared_ptr, sizeof is intended"
-    expires: 2027-03-01   # optional: the finding counts again after this date
+  - rule: "clang-tidy/clang-analyzer-unix.Malloc"
+    path: "src/a.cpp"
+    fingerprint: "0cc09acea576e457"
+    also: ["5d1c8f0b1f9c2a77"]       # the same problem reported by other tools
+    reason: "ownership moves to the registry"
+    expires: 2027-06-30              # optional
 ```
 
-* One entry accepts exactly one finding. The fingerprint is a hash of the rule, the file and the code at the finding
-  (its line and the nearest non-blank lines), not of the line number: it survives code added elsewhere and stops
-  matching when the flagged code changes. A change somewhere else (e.g. of a type) is not detected.
-* An entry without a reason, with an unknown key or for a secret is an error (exit code 3). Secrets must be revoked.
+* One entry accepts one problem, identified by the rule, the file and the code around it: moved code keeps its entry,
+  changed code is reported again. A change somewhere else (e.g. of a type) is not detected.
+* An entry without a reason (at least 10 characters), with an unknown key or for a secret is an error (exit code 3).
 * `.gandalf.yml` cannot change rule severities or exclude directories. Protect it with CODEOWNERS.
-* Full scans list entries whose finding is gone (`stale`) or that expired. An entry for a file that could not be
-  analyzed is not called stale.
+* Full scans list entries whose finding is gone (`stale`) or whose date has passed (`expired`). An entry for a
+  file that could not be analyzed is not called stale.
 * Accepted findings stay in the SARIF reports (`suppressions`) and in `report.html`.
+* Findings of several tools about one defect (same file, at most 3 lines apart, same kind, same variable) are shown as
+  one problem; the other rules and lines are listed with it.
 
 Inline suppressions of the tools keep working:
 

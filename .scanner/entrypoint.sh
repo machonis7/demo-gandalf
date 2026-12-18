@@ -229,7 +229,7 @@ if [[ ! -w "${REPORT_DIR}" ]]; then
 fi
 # Remove only what a previous run wrote: SCANNER_OUTPUT_DIR may point to a shared directory.
 rm -rf "${REPORT_DIR}"/*.sarif "${REPORT_DIR}/summary.md" "${REPORT_DIR}/not-analyzed.tsv" "${REPORT_DIR}/full" \
-  "${REPORT_DIR}/not-analyzed-logs" "${REPORT_DIR}"/{health.tsv,suppressions.json,result.json,report.html}
+  "${REPORT_DIR}/not-analyzed-logs" "${REPORT_DIR}"/{health.tsv,suppressions.json,result.json,problems.json,report.html}
 policy.py check-config --report-dir "${REPORT_DIR}" --config "${WORKSPACE}/.gandalf.yml" || exit 3
 # Files the analyzers could not process (tab-separated: tool, file, reason) end up in the summary.
 NOT_ANALYZED="${REPORT_DIR}/not-analyzed.tsv"

@@ -7,6 +7,11 @@ on:
   push:
     branches: [ main ]
   workflow_dispatch:
+    inputs:
+      pull-request:
+        description: Pull request number (empty = whole package)
+        type: string
+        default: ""
 
 permissions:
   contents: read
@@ -15,3 +20,5 @@ permissions:
 jobs:
   gandalf:
     uses: machonis7/demo-gandalf/.github/workflows/package-scan.yml@main
+    with:
+      pull-request: ${{ inputs.pull-request || '' }}

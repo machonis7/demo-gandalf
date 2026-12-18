@@ -1,0 +1,49 @@
+# Answers `/gandalf accept <id> <reason>` comments: commits the entry to .gandalf.yml of the pull request branch.
+#
+# Caller in the product repository: templates/gandalf-accept.yml. GitHub takes workflows for comments from the
+# default branch, and nothing here checks out or runs code of the pull request.
+name: Gandalf accept
+
+on:
+  workflow_call:
+    inputs:
+      scan-workflow:
+        description: Workflow file of the product repository that scans pull requests; started after the commit
+        type: string
+        default: gandalf.yml
+      gandalf-ref:
+        type: string
+        default: main
+      runner-labels:
+        description: JSON list of runner labels. Not the builder, it may be busy with a scan
+        type: string
+        default: '["ubuntu-latest"]'
+
+jobs:
+  accept:
+    name: Gandalf accept
+    if: github.event_name == 'issue_comment' && github.event.issue.pull_request != null
+    runs-on: ${{ fromJSON(inputs.runner-labels) }}
+    timeout-minutes: 5
+    permissions:
+      contents: write
+      pull-requests: write
+      actions: write
+    concurrency:
+      group: gandalf-accept-${{ github.event.issue.number }}
+    steps:
+      - name: Checkout Gandalf
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: machonis7/demo-gandalf
+          ref: ${{ inputs.gandalf-ref }}
+          persist-credentials: false
+      - name: Accept
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.issue.number }}
+          COMMENT_ID: ${{ github.event.comment.id }}
+          COMMENT_BODY: ${{ github.event.comment.body }}
+          COMMENT_USER: ${{ github.event.comment.user.login }}
+          SCAN_WORKFLOW: ${{ inputs.scan-workflow }}
+        run: python3 cli/github_pr.py

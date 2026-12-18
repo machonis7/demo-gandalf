@@ -1,0 +1,17 @@
+# Copy to .github/workflows/gandalf-accept.yml of a Debian package repository.
+# Lets people with write access accept a finding with a pull request comment: /gandalf accept <id> <reason>
+name: Gandalf accept
+
+on:
+  issue_comment:
+    types: [ created ]
+
+permissions:
+  contents: write        # commit .gandalf.yml to the pull request branch
+  pull-requests: write   # answer
+  actions: write         # start the scan again
+
+jobs:
+  accept:
+    if: github.event.issue.pull_request != null && startsWith(github.event.comment.body, '/gandalf')
+    uses: machonis7/demo-gandalf/.github/workflows/accept.yml@main

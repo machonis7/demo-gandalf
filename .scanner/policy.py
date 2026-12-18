@@ -29,7 +29,7 @@ EXIT_OK, EXIT_QUALITY, EXIT_ANALYSIS, EXIT_CONFIG = 0, 1, 2, 3
 FINGERPRINT_KEY = "gandalf/v1"
 # Secrets are never accepted next to the change that adds them, and their lines are never hashed or shown.
 SECRET_TOOLS = frozenset({"gitleaks"})
-ENTRY_KEYS = frozenset({"rule", "path", "fingerprint", "reason", "expires"})
+ENTRY_KEYS = frozenset({"rule", "path", "fingerprint", "also", "reason", "expires"})
 MIN_REASON = 10
 
 
@@ -132,7 +132,7 @@ def add_fingerprints(findings: Iterable[Finding], sources: Sources) -> None:
         finding.result.setdefault("partialFingerprints", {})[FINGERPRINT_KEY] = value
 
 
-def load_suppressions(path: Path) -> List[Dict[str, str]]:
+def load_suppressions(path: Path) -> List[Dict[str, Any]]:
     if not path.is_file():
         return []
     import yaml  # only needed when the repository has a .gandalf.yml
@@ -150,14 +150,15 @@ def load_suppressions(path: Path) -> List[Dict[str, str]]:
     raw_entries = data.get("suppressions") or []
     if not isinstance(raw_entries, list):
         raise ConfigError(f"{path.name}: 'suppressions' must be a list")
-    entries: List[Dict[str, str]] = []
+    entries: List[Dict[str, Any]] = []
     seen: Set[str] = set()
     for number, raw in enumerate(raw_entries, 1):
         where = f"suppression {number}"
         if not isinstance(raw, dict):
             problems.append(f"{where}: expected a mapping")
             continue
-        entry = {str(k): str(v).strip() for k, v in raw.items() if v is not None}
+        also = raw.get("also") or []
+        entry: Dict[str, Any] = {str(k): str(v).strip() for k, v in raw.items() if v is not None and k != "also"}
         where += f" ({entry.get('rule', '?')})"
         problems += [f"{where}: unknown key '{key}'" for key in entry if key not in ENTRY_KEYS]
         problems += [f"{where}: '{key}' is required" for key in ("rule", "path", "fingerprint") if not entry.get(key)]
@@ -171,32 +172,41 @@ def load_suppressions(path: Path) -> List[Dict[str, str]]:
                 datetime.date.fromisoformat(entry["expires"])
             except ValueError:
                 problems.append(f"{where}: 'expires' must be YYYY-MM-DD")
-        fingerprint = entry.get("fingerprint", "")
-        if fingerprint and fingerprint in seen:
-            problems.append(f"{where}: fingerprint {fingerprint} is listed twice")
-        seen.add(fingerprint)
+        if not isinstance(also, list):
+            problems.append(f"{where}: 'also' must be a list of fingerprints")
+            also = []
+        entry["also"] = [str(value).strip() for value in also]
+        for fingerprint in filter(None, [entry.get("fingerprint", ""), *entry["also"]]):
+            if fingerprint in seen:
+                problems.append(f"{where}: fingerprint {fingerprint} is listed twice")
+            seen.add(fingerprint)
         entries.append(entry)
     if problems:
         raise ConfigError("\n".join(f"{path.name}: {problem}" for problem in problems))
     return entries
 
 
-def apply_suppressions(findings: List[Finding], entries: List[Dict[str, str]], today: datetime.date,
-                       not_analyzed: Set[Tuple[str, str]], full_scan: bool) -> List[Dict[str, str]]:
+def apply_suppressions(findings: List[Finding], entries: List[Dict[str, Any]], today: datetime.date,
+                       not_analyzed: Set[Tuple[str, str]], full_scan: bool) -> List[Dict[str, Any]]:
     """Mark accepted findings and return the entries with a status.
 
     A missing finding proves nothing unless its file was analyzed: "stale" is only reported by a full
     scan that analyzed the file; otherwise the entry is "unverified".
     """
     by_key = {(f.rule, f.location[0], f.fingerprint): f for f in findings}
+    # The fingerprint contains the rule; "also" names findings of other rules about the same problem.
+    by_fingerprint = {(f.location[0], f.fingerprint): f for f in findings if f.tool not in SECRET_TOOLS}
     report = []
     for entry in entries:
-        finding = by_key.get((entry["rule"], entry["path"], entry["fingerprint"]))
+        matches = [by_key.get((entry["rule"], entry["path"], entry["fingerprint"])),
+                   *(by_fingerprint.get((entry["path"], value)) for value in entry.get("also", []))]
+        accepted = [finding for finding in matches if finding is not None]
         if entry.get("expires") and datetime.date.fromisoformat(entry["expires"]) < today:
             status = "expired"
-        elif finding is not None:
-            finding.result["suppressions"] = [
-                {"kind": "external", "status": "accepted", "justification": entry["reason"]}]
+        elif accepted:
+            for finding in accepted:
+                finding.result["suppressions"] = [
+                    {"kind": "external", "status": "accepted", "justification": entry["reason"]}]
             status = "active"
         elif full_scan and (entry["rule"].split("/")[0], entry["path"]) not in not_analyzed:
             status = "stale"
@@ -337,27 +347,118 @@ def make_policy(args: argparse.Namespace) -> Policy:
     )
 
 
-def describe(finding: Finding) -> str:
+# Tools name the same defect differently; findings of one kind close together are one problem.
+PROBLEM_KINDS = [(kind, re.compile(pattern, re.IGNORECASE)) for kind, pattern in (
+    ("free", r"after (it is|it was|being) (freed|deallocated|released)|use-after-free|double.?free|deallocret|freed twice"),
+    ("leak", r"\bleak|memleak|resourceLeak|va_end_missing|Unterminated"),
+    ("null", r"null pointer|pointer is null|nullPointer|NullDereference"),
+    ("uninit", r"uninitiali[sz]ed|garbage value|uninitvar|uninitdata"),
+)]
+QUOTED_NAME_RE = re.compile(r"'([A-Za-z_][\w.:>-]*)'")
+CPPCHECK_NAME_RE = re.compile(r":\s([A-Za-z_][\w.:>-]*)$")
+TOOL_ORDER = ("gitleaks", "clang-tidy", "cppcheck", "opengrep")
+NEARBY_LINES = 3
+
+
+class Problem(NamedTuple):
+    """One defect: what the developer reads, fixes or accepts once."""
+    findings: List[Finding]  # the first one describes it best
+    state: str
+
+    @property
+    def lead(self) -> Finding:
+        return self.findings[0]
+
+    @property
+    def id(self) -> str:
+        """Short name for `/gandalf accept`; keeps the counter of identical code."""
+        value, _, counter = self.lead.fingerprint.partition(":")
+        return value[:6] + (f":{counter}" if counter else "")
+
+
+def problem_kind(finding: Finding) -> str:
+    text = f"{finding.rule} {finding.message}"
+    return next((kind for kind, pattern in PROBLEM_KINDS if pattern.search(text)), finding.rule)
+
+
+def names_in(finding: Finding) -> Set[str]:
+    return set(QUOTED_NAME_RE.findall(finding.message)) | set(CPPCHECK_NAME_RE.findall(finding.message))
+
+
+def same_problem(first: Finding, second: Finding) -> bool:
+    distance = abs(first.location[1] - second.location[1])
+    if first.location[0] != second.location[0] or distance > NEARBY_LINES or problem_kind(first) != problem_kind(second):
+        return False
+    names, others = names_in(first), names_in(second)
+    return distance == 0 or not names or not others or bool(names & others)
+
+
+def group_problems(decided: Iterable[Tuple[Finding, str]]) -> List[Problem]:
+    """Merge findings about one defect. Nothing is hidden: the other rules and lines are listed with it."""
+    rank = {"block": 0, "would-block": 1, "suppressed": 2}
+    groups: List[List[Tuple[Finding, str]]] = []
+    by_file: Dict[Tuple[str, bool], List[List[Tuple[Finding, str]]]] = {}
+    for finding, state in sorted(decided, key=lambda item: (item[0].location, item[0].rule, item[0].message)):
+        # Open and accepted findings never mix, secrets stay alone.
+        siblings = by_file.setdefault((finding.location[0], state == "suppressed"), [])
+        group = None if finding.tool in SECRET_TOOLS else next(
+            (g for g in reversed(siblings) if g[0][0].tool not in SECRET_TOOLS
+             and same_problem(g[0][0], finding) and same_problem(g[-1][0], finding)), None)
+        if group is None:
+            group = []
+            siblings.append(group)
+            groups.append(group)
+        group.append((finding, state))
+
+    def order(item: Tuple[Finding, str]) -> Tuple[int, int, int]:
+        tool = item[0].tool
+        return rank[item[1]], TOOL_ORDER.index(tool) if tool in TOOL_ORDER else len(TOOL_ORDER), item[0].location[1]
+
+    problems = []
+    for group in groups:
+        group.sort(key=order)
+        problems.append(Problem([finding for finding, _ in group], group[0][1]))
+    return sorted(problems, key=lambda p: (rank[p.state], p.lead.location))
+
+
+def related(problem: Problem) -> str:
+    """Other rules and lines merged into this problem."""
+    lead = problem.lead
+    rules = sorted({f.rule for f in problem.findings} - {lead.rule})
+    lines = sorted({f.location[1] for f in problem.findings} - {lead.location[1]})
+    places = f"line{'s' if len(lines) > 1 else ''} {', '.join(map(str, lines))}" if lines else ""
+    return "; ".join(part for part in (places, ", ".join(rules)) if part)
+
+
+def describe(problem: Problem) -> str:
+    finding = problem.lead
     uri, line = finding.location
     text = finding.message if len(finding.message) <= 160 else finding.message[:157] + "..."
-    return f"`{uri}:{line}` **{finding.rule}** {text}"
+    # Markdown would drop std::vector<int>, and @name would notify somebody.
+    text = text.replace("&", "&amp;").replace("<", "&lt;").replace("@", "@\u200b")
+    also = related(problem)
+    name = "" if finding.tool in SECRET_TOOLS else f"`{problem.id}` "
+    return f"{name}`{uri}:{line}` **{finding.rule}** {text}" + (f" <sub>also: {also}</sub>" if also else "")
 
 
-def yaml_entry(finding: Finding) -> List[str]:
+def yaml_entry(problem: Problem) -> List[str]:
     """Ready-to-paste .gandalf.yml entry; JSON strings are valid YAML."""
+    finding = problem.lead
+    also = [f.fingerprint for f in problem.findings[1:]]
     return [f"  - rule: {json.dumps(finding.rule)}",
             f"    path: {json.dumps(finding.location[0])}",
             f"    fingerprint: {json.dumps(finding.fingerprint)}",
+            *([f"    also: {json.dumps(also)}"] if also else []),
             '    reason: "<why this is not a defect>"']
 
 
-def finding_section(title: str, findings: List[Finding], max_items: int) -> List[str]:
-    if not findings:
+def finding_section(title: str, problems: List[Problem], max_items: int) -> List[str]:
+    if not problems:
         return []
-    lines = ["", f"### {title} ({len(findings)})", ""]
-    lines += [f"- {describe(f)}" for f in findings[:max_items]]
-    if len(findings) > max_items:
-        lines.append(f"- … and {len(findings) - max_items} more (see report.html)")
+    lines = ["", f"### {title} ({len(problems)})", ""]
+    lines += [f"- {describe(p)}" for p in problems[:max_items]]
+    if len(problems) > max_items:
+        lines.append(f"- … and {len(problems) - max_items} more (see report.html)")
     return lines
 
 
@@ -380,20 +481,21 @@ def debt_section(findings: List[Finding], max_rules: int = 25) -> List[str]:
     return lines
 
 
-def suppression_help(findings: List[Finding], max_items: int) -> List[str]:
-    candidates = [f for f in findings if f.tool not in SECRET_TOOLS][:max_items]
+def suppression_help(problems: List[Problem], max_items: int) -> List[str]:
+    candidates = [p for p in problems if p.lead.tool not in SECRET_TOOLS][:max_items]
     if not candidates:
         return []
     lines = ["", "<details><summary><b>Not a defect?</b> Accept a finding in <code>.gandalf.yml</code></summary>", "",
              "Add the entry to `.gandalf.yml` in the repository root, replace the reason and commit it to this pull "
-             "request. Each entry accepts one finding and stops applying when the flagged code changes.", "",
+             "request. Each entry accepts one problem and stops applying when the flagged code changes.", "",
              "```yaml", "version: 1", "suppressions:"]
-    for finding in candidates:
-        lines += [f"  # {finding.location[0]}:{finding.location[1]}", *yaml_entry(finding)]
+    for problem in candidates:
+        uri, line = problem.lead.location
+        lines += [f"  # {uri}:{line}", *yaml_entry(problem)]
     return lines + ["```", "", "</details>"]
 
 
-def suppression_section(status: List[Dict[str, str]]) -> List[str]:
+def suppression_section(status: List[Dict[str, Any]]) -> List[str]:
     notable = [e for e in status if e["status"] in ("stale", "expired")]
     if not notable:
         return []
@@ -417,7 +519,7 @@ def read_json(path: Path, default: Any) -> Any:
 def cmd_gate(args: argparse.Namespace) -> int:
     report_dir = Path(args.report_dir)
     policy = make_policy(args)
-    decided: Dict[str, List[Finding]] = {"block": [], "would-block": [], "suppressed": []}
+    decisions: List[Tuple[Finding, str]] = []
     rows: List[Tuple[Any, ...]] = []
     by_rule: Dict[str, int] = {}
     for path, data in read_reports(report_dir):
@@ -429,7 +531,7 @@ def cmd_gate(args: argparse.Namespace) -> int:
             by_rule[finding.rule] = by_rule.get(finding.rule, 0) + 1
             decision = policy.decide(finding)
             if decision:
-                decided[decision].append(finding)
+                decisions.append((finding, decision))
             if finding.suppression:
                 accepted += 1
                 continue
@@ -442,6 +544,8 @@ def cmd_gate(args: argparse.Namespace) -> int:
                      counts["error"], counts["warning"], counts["note"], accepted, blocking,
                      *([would] if policy.mode != "enforce" else [])))
 
+    problems = group_problems(decisions)
+    decided = {state: [p for p in problems if p.state == state] for state in ("block", "would-block", "suppressed")}
     health = read_health(report_dir)
     quality_failed = bool(decided["block"])
     health_failed = bool(health) and args.health == "enforce"
@@ -473,11 +577,11 @@ def cmd_gate(args: argparse.Namespace) -> int:
         lines += ["", f"{len(not_built)} of {args.cpp_files} C/C++ files are not part of this build and were not analyzed"
                   + (": " + ", ".join(f"`{uri}`" for _, uri, _ in not_built) if len(not_built) <= 5 else "") + "."]
     lines += finding_section("Blocking findings", decided["block"], args.max_items)
-    if any(f.tool in SECRET_TOOLS for f in decided["block"]):
+    if any(p.lead.tool in SECRET_TOOLS for p in decided["block"]):
         lines += ["", "**Secrets:** revoke the secret first, everybody with access to the repository has it. Then remove it "
                   "and rewrite the branch: it stays in the history otherwise. Test data: `.gitleaksignore`."]
     if args.scope == "full":
-        lines += debt_section(decided["would-block"])
+        lines += debt_section([p.lead for p in decided["would-block"]])
     else:
         lines += finding_section("Would block once enforced", decided["would-block"], args.max_items)
         lines += suppression_help(decided["block"] + decided["would-block"], args.max_items)
@@ -491,11 +595,12 @@ def cmd_gate(args: argparse.Namespace) -> int:
         error = first_compile_error(report_dir / "not-analyzed-logs", [uri for uri, _ in health], Path(args.workspace))
         if error:
             lines += ["", "First error (clang; the package compiler may accept this code):", "", "```", *error, "```"]
-    lines += ["", "### Findings per tool", "",
+    lines += ["", "<details><summary>Findings per tool</summary>", "",
               "| Tool | In scanned files | In scope | error | warning | note | Suppressed | Blocking |"
               + (" Would block |" if policy.mode != "enforce" else ""),
               "|---|---:|---:|---:|---:|---:|---:|---:|" + ("---:|" if policy.mode != "enforce" else "")]
     lines += ["| " + " | ".join(str(value) for value in row) + " |" for row in rows]
+    lines += ["", "</details>"]
     lines += suppression_section(status)
     if not_analyzed:
         lines += ["", "### Not analyzed", "", "| Tool | Reason | Files |", "|---|---|---:|"]
@@ -510,10 +615,18 @@ def cmd_gate(args: argparse.Namespace) -> int:
         "exit_code": code, "quality_gate": "failed" if quality_failed else "passed",
         "analysis_health": "passed" if not health else "failed" if health_failed else "incomplete",
         "scope": args.scope, "mode": args.mode, "scanner_version": args.scanner_version,
-        "blocking": [f.rule for f in decided["block"]], "would_block": [f.rule for f in decided["would-block"]],
-        "suppressed": [f.rule for f in decided["suppressed"]],
+        "blocking": [p.lead.rule for p in decided["block"]],
+        "would_block": [p.lead.rule for p in decided["would-block"]],
+        "suppressed": [p.lead.rule for p in decided["suppressed"]],
         "not_analyzed": len(not_analyzed), "cpp_files": args.cpp_files, "findings_by_rule": by_rule,
     }, indent=2) + "\n", encoding="utf-8")
+    # Input of `gandalf publish` and `/gandalf accept`.
+    (report_dir / "problems.json").write_text(json.dumps([{
+        "id": p.id, "state": p.state, "path": p.lead.location[0], "line": p.lead.location[1], "rule": p.lead.rule,
+        "message": p.lead.message, "related": related(p), "fingerprint": p.lead.fingerprint,
+        "also": [f.fingerprint for f in p.findings[1:]], "reason": p.lead.suppression,
+        "secret": p.lead.tool in SECRET_TOOLS,
+    } for p in problems], indent=2) + "\n", encoding="utf-8")
     return code
 
 
@@ -528,29 +641,29 @@ def escape_property(text: str) -> str:
     return escape_data(text).replace(":", "%3A").replace(",", "%2C")
 
 
+def decide_all(report_dir: Path, policy: Policy) -> List[Tuple[Finding, str]]:
+    pairs = ((finding, policy.decide(finding)) for path, data in read_reports(report_dir)
+             for finding in load_findings(data, path.stem))
+    return [(finding, state) for finding, state in pairs if state]
+
+
 def cmd_annotate(args: argparse.Namespace) -> int:
-    """GitHub shows at most 10 errors and 10 warnings per step: the important ones come first."""
-    policy = make_policy(args)
-    errors: List[str] = []
-    ranked: List[Tuple[int, str]] = []
-    for path, data in read_reports(Path(args.report_dir)):
-        for finding in load_findings(data, path.stem):
-            decision = policy.decide(finding)
-            if finding.suppression or path.stem in policy.advisory or finding.level not in ("error", "warning"):
-                continue
-            uri, line = finding.location
-            title = finding.rule + (" (would block)" if decision == "would-block" else "")
-            text = f"file={escape_property(uri)},line={line},title={escape_property(title)}::{escape_data(finding.message)}"
-            if decision == "block":
-                errors.append(f"::error {text}")
-            else:
-                ranked.append((0 if decision == "would-block" else 1, f"::warning {text}"))
-    for uri, reason in read_health(Path(args.report_dir)):
+    """GitHub shows at most 10 errors and 10 warnings per step. Findings that never block stay in the report."""
+    report_dir = Path(args.report_dir)
+    output: Dict[str, List[str]] = {"error": [], "warning": []}
+    for problem in group_problems(decide_all(report_dir, make_policy(args))):
+        if problem.state == "suppressed":
+            continue
+        uri, line = problem.lead.location
+        kind, suffix = ("error", "") if problem.state == "block" else ("warning", " (would block)")
+        output[kind].append(f"::{kind} file={escape_property(uri)},line={line},"
+                            f"title={escape_property(problem.lead.rule + suffix)}::{escape_data(problem.lead.message)}")
+    for uri, reason in read_health(report_dir):
         location = "" if uri.startswith("(") else f" file={escape_property(uri)},line=1,title=Not analyzed"
-        errors.append(f"::error{location}::{escape_data(reason)}")
-    warnings = [text for _, text in sorted(ranked, key=lambda item: item[0])]
-    for line in errors[: args.limit] + warnings[: args.limit]:
-        print(line)
+        output["error"].append(f"::error{location}::{escape_data(reason)}")
+    for lines in output.values():
+        for text in lines[: args.limit]:
+            print(text)
     return EXIT_OK
 
 
@@ -591,6 +704,7 @@ function row(f){const d=el('details'),s=el('summary');s.append(el('b',f.state,f.
 d.append(s);d.ontoggle=()=>{if(d.dataset.open)return;d.dataset.open=1;
 if(f.reason)d.append(el('p','','Accepted: '+f.reason));
 if(f.code){const p=el('pre');f.code.forEach((t,i)=>{const n=f.first+i;p.append(el(n===f.line?'mark':'span','',String(n).padStart(6)+'  '+t),'\\n')});d.append(p)}
+if(f.also)d.append(el('p','dim','Same problem, line and rule:'),el('pre','',f.also.join('\n')));
 if(f.yaml)d.append(el('p','dim','Not a defect? Entry for .gandalf.yml:'),el('pre','',f.yaml))};return d}
 ['q','state','tool','level'].forEach(i=>$(i).addEventListener('input',()=>{shown=200;draw()}));
 $('more').onclick=()=>{shown+=500;draw()};
@@ -609,20 +723,24 @@ def cmd_html(args: argparse.Namespace) -> int:
     order = {"block": 0, "would-block": 1, "": 2, "suppressed": 3}
     levels = {"error": 0, "warning": 1, "note": 2}
     items = []
-    for path, data in read_reports(report_dir):
-        for finding in load_findings(data, path.stem):
-            uri, line = finding.location
-            state = "suppressed" if finding.suppression else policy.decide(finding)
-            item: Dict[str, Any] = {"tool": finding.tool, "rule": finding.rule, "level": finding.level, "path": uri,
-                                    "line": line, "message": finding.message, "state": state}
-            if finding.suppression:
-                item["reason"] = finding.suppression
-            if finding.tool not in SECRET_TOOLS:
-                first = max(1, line - 3)
-                item.update(first=first, code=[text[:300] for text in sources.lines(uri)[first - 1: line + 3]])
-                if state in ("block", "would-block"):
-                    item["yaml"] = "\n".join(yaml_entry(finding))
-            items.append(item)
+    others = [Problem([finding], "") for path, data in read_reports(report_dir)
+              for finding in load_findings(data, path.stem) if not policy.decide(finding)]
+    for problem in [*group_problems(decide_all(report_dir, policy)), *others]:
+        finding = problem.lead
+        uri, line = finding.location
+        state = "suppressed" if finding.suppression else problem.state
+        item: Dict[str, Any] = {"tool": finding.tool, "rule": finding.rule, "level": finding.level, "path": uri,
+                                "line": line, "message": finding.message, "state": state}
+        if finding.suppression:
+            item["reason"] = finding.suppression
+        if len(problem.findings) > 1:
+            item["also"] = [f"{f.location[1]}: {f.rule}: {f.message}" for f in problem.findings[1:]]
+        if finding.tool not in SECRET_TOOLS:
+            first = max(1, line - 3)
+            item.update(first=first, code=[text[:300] for text in sources.lines(uri)[first - 1: line + 3]])
+            if state in ("block", "would-block"):
+                item["yaml"] = "\n".join(yaml_entry(problem))
+        items.append(item)
     items.sort(key=lambda i: (order[i["state"]], levels.get(i["level"], 2), i["path"], i["line"]))
     data_json = json.dumps({
         "meta": args.meta, "findings": items, "health": read_health(report_dir),

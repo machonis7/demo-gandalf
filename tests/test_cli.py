@@ -2,12 +2,14 @@ import importlib.machinery
 import importlib.util
 import os
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
 
 CLI = Path(__file__).resolve().parents[1] / "cli" / "gandalf"
+sys.path.insert(0, str(CLI.parent))
 LOADER = importlib.machinery.SourceFileLoader("gandalf_cli", str(CLI))
 gandalf = importlib.util.module_from_spec(importlib.util.spec_from_loader("gandalf_cli", LOADER))
 LOADER.exec_module(gandalf)

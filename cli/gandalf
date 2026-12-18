@@ -4,6 +4,8 @@
   gandalf run SRC                    build, prepare and scan the whole package
   gandalf run SRC --diff origin/main report only what changed against a branch (pull request)
   gandalf build|prepare|scan SRC     single steps
+  gandalf publish SRC --repo OWNER/NAME --pr N
+                                     comment the last scan of SRC in a pull request (token in GH_TOKEN)
 
 The package is built from debian/rules in a Debian container. The scanner then analyzes the sources with the
 compile database, headers and generated files of that build. Reports: <workspace>/GANDALF/<package>/<commit>/.
@@ -25,6 +27,8 @@ import tempfile
 import time
 from pathlib import Path
 from typing import Dict, List, Optional
+
+import github_pr
 
 ROOT = Path(__file__).resolve().parents[1]
 BUILDENV = ROOT / "buildenv"
@@ -160,8 +164,6 @@ class Package:
             env["BASE_REF"] = args.diff[len("origin/"):] if args.diff.startswith("origin/") else args.diff
         if args.jobs:
             env["SCANNER_JOBS"] = args.jobs
-        if os.environ.get("GITHUB_ACTIONS") == "true":
-            env["GITHUB_ACTIONS"] = "true"
         volumes = [f"{self.src}:/workspace:ro", f"{self.output}:/scan-output"]
         if self.cpp_in_scope():
             if not (self.bw_dir / "compile_commands.json").is_file():
@@ -194,6 +196,14 @@ class Package:
         (self.output / "timings.json").write_text(json.dumps(self.timings) + "\n", encoding="utf-8")
         log("Done: " + ", ".join(f"{step} {seconds} s" for step, seconds in self.timings.items()) + f", exit {rc}")
         return rc
+
+    def publish(self) -> int:
+        if not self.args.repo or not self.args.pr:
+            raise GandalfError("publish needs --repo and --pr", EXIT_CONFIG)
+        commit = git(self.src, "rev-parse", "HEAD")
+        log("Publishing: " + github_pr.publish(self.args.repo, self.args.pr, commit, self.output, self.args.report_url,
+                                               self.args.line_comments))
+        return 0
 
     def config_is_valid(self) -> bool:
         """Check .gandalf.yml before the build, which may take long."""
@@ -236,7 +246,7 @@ class Package:
 
 def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("command", choices=["run", "build", "prepare", "scan"])
+    parser.add_argument("command", choices=["run", "build", "prepare", "scan", "publish"])
     parser.add_argument("src", nargs="?", default=".", help="package checkout (default: current directory)")
     scope = parser.add_mutually_exclusive_group()
     scope.add_argument("--diff", metavar="REF", help="report only changes against this branch")
@@ -252,6 +262,11 @@ def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
     parser.add_argument("--tidy-timeout", type=int, default=600, help="seconds per file (default: %(default)s)")
     parser.add_argument("--cppcheck-timeout", type=int, default=300, help="seconds per file (default: %(default)s)")
     parser.add_argument("--tidy-max-mem-mb", type=int, default=0, help="memory per clang-tidy process; 0: no limit")
+    group = parser.add_argument_group("publish")
+    group.add_argument("--repo", default=os.environ.get("GITHUB_REPOSITORY", ""), help="OWNER/NAME on GitHub")
+    group.add_argument("--pr", type=int, default=0, help="pull request number")
+    group.add_argument("--report-url", default="", help="link to the full report")
+    group.add_argument("--line-comments", type=int, default=10, help="new comments on lines per scan; 0: summary only")
     return parser.parse_args(argv)
 
 
@@ -263,6 +278,9 @@ def main() -> int:
     except GandalfError as exc:
         print(f"E: {exc}", file=sys.stderr)
         return exc.code
+    except github_pr.GitHubError as exc:
+        print(f"E: GitHub: {exc}", file=sys.stderr)
+        return EXIT_ANALYSIS
 
 
 if __name__ == "__main__":

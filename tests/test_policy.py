@@ -134,7 +134,7 @@ class PolicyTest(unittest.TestCase):
         self.assertEqual(self.run_policy("gate", *shadow)[0], 1)
 
     def test_full_scan_groups_existing_findings(self):
-        self.write("cppcheck", [result("a.cpp", n, "leak") for n in (1, 2, 3)] + [result("b.cpp", 1, "free")])
+        self.write("cppcheck", [result("a.cpp", n, "leak") for n in (1, 11, 21)] + [result("b.cpp", 1, "free")])
         self.write("gitleaks", [result("key.pem", 1, "private-key")])
         rc, summary = self.run_policy("gate", "--mode", "report", "--scope", "full", "--enforced-rules", "^gitleaks/")
         self.assertEqual(rc, 0)
@@ -185,10 +185,41 @@ class PolicyTest(unittest.TestCase):
         self.assertEqual(self.run_policy("gate")[0], policy.EXIT_QUALITY)
 
     def test_annotations_are_escaped_and_limited(self):
-        self.write("cppcheck", [result("a,b.cpp", 2, text="100% bad\nreally")] * 12 + [result("a.cpp", 1, level="note")])
+        self.write("cppcheck", [result("a,b.cpp", 2 + 10 * n, text="100% bad\nreally") for n in range(12)]
+                   + [result("a.cpp", 1, level="note"), result("a.cpp", 1, level="warning")])
         _, out = self.run_policy("annotate")
         self.assertEqual(len(out.splitlines()), 10)
         self.assertEqual(out.splitlines()[0], "::error file=a%2Cb.cpp,line=2,title=cppcheck/r::100%25 bad really")
+
+    def test_one_defect_found_by_several_tools_is_one_problem(self):
+        self.write("clang-tidy", [result("a.cpp", 5, "unix.Malloc", text="Potential leak of memory pointed to by 'path'"),
+                                  result("a.cpp", 8, "unix.Malloc", text="Use of memory after it is freed")])
+        self.write("cppcheck", [result("a.cpp", 5, "memleak", text="Memory leak: path"),
+                                result("a.cpp", 6, "memleak", text="Memory leak: other"),
+                                result("a.cpp", 7, "deallocret", text="Returning 'copy' after it is deallocated")])
+        self.run_policy("suppress", "--config", "missing")
+        rc, summary = self.run_policy("gate")
+        self.assertEqual(rc, 1)
+        self.assertIn("Blocking findings (3)", summary)
+        self.assertIn("<sub>also: cppcheck/memleak</sub>", summary)
+        self.assertIn("<sub>also: line 7; cppcheck/deallocret</sub>", summary)
+        problems = json.loads((self.reports / "problems.json").read_text())
+        self.assertEqual([(p["line"], p["rule"], len(p["also"])) for p in problems],
+                         [(5, "clang-tidy/unix.Malloc", 1), (6, "cppcheck/memleak", 0), (8, "clang-tidy/unix.Malloc", 1)])
+        if not HAS_YAML:
+            return
+        entry = {key: problems[0][key] for key in ("rule", "path", "fingerprint", "also")}
+        self.suppress([{**entry, "reason": "owned by the caller"}])
+        _, summary = self.run_policy("gate")
+        self.assertIn("Blocking findings (2)", summary)
+        self.assertIn("1 suppressed", summary)
+        self.write("cppcheck", [result("a.cpp", 5, "memleak", text="Memory leak: path")])  # new scan
+        self.suppress([{**entry, "also": [], "reason": "owned by the caller"}])  # nothing is accepted silently
+        self.assertIn("**cppcheck/memleak** Memory leak: path", self.run_policy("gate")[1])
+
+    def test_secrets_are_never_merged(self):
+        self.write("gitleaks", [result("k", 1, "key"), result("k", 2, "key")])
+        self.assertIn("Blocking findings (2)", self.run_policy("gate")[1])
 
     def test_html_escapes_code_and_hides_secrets(self):
         (self.ws / "a.cpp").write_text("x </script><script>alert(1)</script>\n")
