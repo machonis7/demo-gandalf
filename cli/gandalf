@@ -223,9 +223,9 @@ class Package:
     def cpp_in_scope(self) -> bool:
         """Only C/C++ needs the build: skipped for other packages and for pull requests without C/C++ changes."""
         if self.args.diff:
-            names = git(self.src, "diff", "--name-only", "--diff-filter=ACMR", f"{self.args.diff}...HEAD").splitlines()
+            names = git(self.src, "diff", "--name-only", "-z", "--diff-filter=ACMR", f"{self.args.diff}...HEAD").split("\0")
         else:
-            names = git(self.src, "ls-files").splitlines()
+            names = git(self.src, "ls-files", "-z").split("\0")
         return any(name.endswith(CPP_SUFFIXES) for name in names)
 
     def timed(self, step: str, func):

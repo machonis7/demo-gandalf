@@ -76,7 +76,9 @@ fi
 # and trust the mounted repository without writing a global git config.
 export HOME="${TMP_DIR}/home"
 mkdir -p "${HOME}"
-export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0="*"
+export GIT_CONFIG_COUNT=2 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0="*"
+# Match the UTF-8 paths used in SARIF and git diff instead of Git's octal quoting.
+export GIT_CONFIG_KEY_1=core.quotePath GIT_CONFIG_VALUE_1=false
 RULES_DIR="${SCANNER_RULES_DIR:-/opt/scanner/rules}"
 
 # ---------------------------------------------------------------------------

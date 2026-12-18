@@ -319,6 +319,14 @@ check "failed Gitleaks analysis fails health" test "${rc}" -eq 2
 check "only Gitleaks failed" grep -qF '(gitleaks)' "${REPORTS}/summary.md"
 check "Ruff was not required" test ! -f "${REPORTS}/ruff.sarif"
 
+echo "Scenario 15: Git and SARIF agree on paths with spaces and non-ASCII characters"
+git -C "${WORK}/repo" checkout -q -f -B python-paths origin/main
+printf 'print(unknown)\n' > "${WORK}/repo/пример файла.py"
+git_commit "Python source with a UTF-8 name"
+policy_scan -e POLICY_LOCKED=true -e GATE_MODE=shadow
+check "F821 blocks on a UTF-8 path" test "${rc}" -eq 1
+check "Ruff uses the tracked path" has_rule ruff F821 "пример файла.py"
+
 if [[ ${FAILURES} -ne 0 ]]; then
   echo "${FAILURES} check(s) failed. Scanner output:"
   cat "${WORK}/scan.log"

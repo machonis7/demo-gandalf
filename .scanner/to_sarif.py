@@ -23,6 +23,7 @@ import subprocess
 import sys
 from pathlib import Path
 from typing import Any, Dict, Iterable, Iterator, List, Optional, Set, Tuple
+from urllib.parse import unquote
 
 SARIF_SCHEMA = "https://json.schemastore.org/sarif-2.1.0.json"
 
@@ -60,7 +61,8 @@ def normalize_uri(raw_path: str, workspace: Path) -> str:
     """Return a repository-relative POSIX path when possible."""
     cleaned = raw_path
     if cleaned.startswith("file://"):
-        cleaned = cleaned[len("file://") :]
+        # Ruff emits file URIs. Other tools can pass literal paths containing '%'.
+        cleaned = unquote(cleaned[len("file://") :])
     ws = workspace.resolve()
     path = Path(cleaned)
     if path.is_absolute():

@@ -54,6 +54,12 @@ class CliTest(unittest.TestCase):
         self.change("a.cpp", "int b;\n")
         self.assertTrue(self.package("--diff", "main").cpp_in_scope())
 
+    def test_cpp_scope_preserves_utf8_paths(self):
+        self.git("rm", "-q", "a.cpp")
+        self.change("проба файла.cpp", "int main() {}\n")
+        self.assertTrue(self.package().cpp_in_scope())
+        self.assertTrue(self.package("--diff", "main").cpp_in_scope())
+
     def test_baseline_may_be_missing(self):
         base = self.root / "base"
         with mock.patch.object(gandalf.Package, "cpp_in_scope", return_value=False):

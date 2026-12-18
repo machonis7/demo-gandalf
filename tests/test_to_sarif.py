@@ -297,6 +297,13 @@ class ConvertTest(unittest.TestCase):
 
 
 class BuildServerIntegrationTest(unittest.TestCase):
+    def test_file_uri_is_decoded_once_and_plain_paths_are_literal(self):
+        with tempfile.TemporaryDirectory() as d:
+            ws = Path(d).resolve()
+            for name in ("пример файла.py", "a%20b.py", "a+b.py"):
+                self.assertEqual(to_sarif.normalize_uri((ws / name).as_uri(), ws), name)
+                self.assertEqual(to_sarif.normalize_uri(name, ws), name)
+
     def test_normalize_uri_strips_build_relative_prefix(self):
         with tempfile.TemporaryDirectory() as d:
             ws = Path(d)
