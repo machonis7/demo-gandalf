@@ -961,6 +961,11 @@ def _version_key(name: str) -> Tuple[int, ...]:
 CXX_SUFFIXES = (".cc", ".cpp", ".cxx", ".c++", ".C", ".mm")
 
 
+# Old C that GCC up to 13 compiles with a warning, while clang rejects the file.
+LEGACY_C_FLAGS = [f"-Wno-error={name}" for name in (
+    "implicit-function-declaration", "implicit-int", "int-conversion", "incompatible-function-pointer-types")]
+
+
 def _is_cxx(args: List[str], source: str) -> bool:
     """True for C++ translation units (by extension, compiler name or -x/-std flags)."""
     if source.endswith(CXX_SUFFIXES) or (args and "++" in Path(args[0]).name):
@@ -1095,7 +1100,10 @@ def absolutize_entry(
 
     if sanitize_clang and fixed:
         extra = ["-Wno-enum-constexpr-conversion", "-Wno-unknown-warning-option"]
-        extra.extend(_sysroot_cpp_flags(sysroot_include, _is_cxx(args, entry["file"])))
+        is_cxx = _is_cxx(args, entry["file"])
+        if not is_cxx:
+            extra.extend(LEGACY_C_FLAGS)
+        extra.extend(_sysroot_cpp_flags(sysroot_include, is_cxx))
         fixed = [fixed[0]] + extra + fixed[1:]
 
     source = absolute(entry["file"])

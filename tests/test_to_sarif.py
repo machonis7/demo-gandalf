@@ -340,6 +340,15 @@ class BuildServerIntegrationTest(unittest.TestCase):
             self.assertNotIn(f"-I{sysroot}", cpp_entry["arguments"])
             self.assertIn(f"-I{sysroot}/vendor-sdk/1.0", cpp_entry["arguments"])
 
+    def test_old_c_is_a_warning_like_in_gcc(self):
+        flag = "-Wno-error=implicit-function-declaration"
+        for name, expected in (("/a.c", True), ("/a.cpp", False)):
+            entry = {"directory": "/", "file": name, "arguments": ["cc", "-Werror=implicit-function-declaration", "-c", name]}
+            args = to_sarif.absolutize_entry(entry, sanitize_clang=True)["arguments"]
+            self.assertEqual(flag in args, expected)
+            if expected and "-Werror=implicit-function-declaration" in args:  # a package that forbids it keeps its rule
+                self.assertLess(args.index(flag), args.index("-Werror=implicit-function-declaration"))
+
     def test_include_directories_outside_usr_include(self):
         with tempfile.TemporaryDirectory() as sysroot:
             glib = "/usr/lib/aarch64-linux-gnu/glib-2.0/include"
