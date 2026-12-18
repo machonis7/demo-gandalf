@@ -32,7 +32,7 @@ class FakeGitHub(github_pr.GitHub):
             super().__init__(repo)
         self.issue, self.review, self.files, self.log = [], [], {}, []
         self.permission, self.fork, self.conflicts = "write", False, 0
-        self.runs = []
+        self.runs, self.head = [], COMMIT
         self.patch = "@@ -1,2 +10,9 @@\n ctx\n" + "+new\n" * 7 + " ctx"
 
     def call(self, method, path, body=None):
@@ -49,7 +49,7 @@ class FakeGitHub(github_pr.GitHub):
         if path.startswith("collaborators/"):
             return {"permission": self.permission}
         if method == "GET" and path == "pulls/5":
-            return {"state": "open", "head": {"ref": "feature/x", "repo": {"full_name": "f/r" if self.fork else "o/r"}},
+            return {"state": "open", "head": {"ref": "feature/x", "sha": self.head, "repo": {"full_name": "f/r" if self.fork else "o/r"}},
                     "base": {"repo": {"full_name": "o/r"}}}
         if method == "POST" and path == "issues/5/comments":
             self.issue.append({"id": 100 + len(self.issue), "user": BOT, "body": body["body"]})
@@ -99,6 +99,13 @@ class PublishTest(unittest.TestCase):
         self.assertEqual((len(self.github.issue), len(self.github.review)), (1, 3))
         self.assertEqual(self.github.count("POST", "pulls/5/reviews"), 2)
         self.assertEqual(self.github.count("PATCH", "pulls/comments"), 0)
+
+    def test_scan_of_an_old_commit_changes_nothing(self):
+        self.publish([problem(1)])
+        self.github.head = "b" * 40
+        writes = [entry for entry in self.github.log if entry[0] != "GET"]
+        self.assertIn("skipped, aaaaaaa is not the last commit", self.publish([problem(2)]))
+        self.assertEqual([entry for entry in self.github.log if entry[0] != "GET"], writes)
 
     def test_fixed_accepted_and_returned_findings(self):
         self.publish([problem(1), problem(2)])

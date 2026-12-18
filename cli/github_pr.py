@@ -193,6 +193,9 @@ def publish(repo: str, number: int, commit: str, reports: Path, report_url: str,
     summary_file = reports / "summary.md"
     if not summary_file.is_file():
         raise GitHubError(f"no summary.md in {reports}: the scan did not finish")
+    head = github.call("GET", f"pulls/{number}")["head"]["sha"]
+    if head != commit:  # an old run was started again, or somebody pushed during the scan
+        return f"skipped, {commit[:7]} is not the last commit of the pull request ({head[:7]})"
     problems = read_json(reports / "problems.json", [])
     health = read_json(reports / "result.json", {}).get("analysis_health")
     summary = summary_file.read_text(encoding="utf-8")
