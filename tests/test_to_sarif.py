@@ -116,6 +116,33 @@ class NormalizeAndGateTest(unittest.TestCase):
                 self.assertEqual(to_sarif.read_not_analyzed(listing),
                                  [("gitleaks", "(all files)", "missing or invalid SARIF report")])
 
+    def test_required_tool_detects_failed_invocation_even_with_results(self):
+        listing = self.dir / "not-analyzed.tsv"
+        data = to_sarif.build_sarif("Opengrep", "", {}, [result("a.py", 2)])
+        data["runs"][0]["invocations"] = [{"executionSuccessful": False}]
+        path = self.dir / "opengrep.sarif"
+        path.write_text(json.dumps(data))
+        to_sarif.main(["normalize", "--report-dir", str(self.dir), "--not-analyzed", str(listing),
+                       "--required-tool", "opengrep", "0"])
+        self.assertIn("unsuccessful", listing.read_text())
+        self.assertEqual(to_sarif.count_results(path), 1)
+
+    def test_required_tool_rejects_wrong_driver_and_malformed_invocations(self):
+        data = to_sarif.build_sarif("Bandit", "", {}, [])
+        self.assertTrue(to_sarif.complete_report(data, "bandit"))
+        self.assertFalse(to_sarif.complete_report(data, "ruff"))
+        data["runs"][0]["invocations"] = [None]
+        self.assertFalse(to_sarif.complete_report(data, "bandit"))
+
+    def test_cppcheck_merge_reports_corruption_and_preserves_valid_results(self):
+        self.write("Cppcheck", [result("a.c", 3)])
+        bad = self.dir / "invalid.sarif"
+        bad.write_text("{")
+        out = self.dir / "merged.sarif"
+        self.assertEqual(to_sarif.main(["merge", "--output", str(out),
+                                        str(self.dir / "Cppcheck.sarif"), str(bad)]), 2)
+        self.assertEqual(to_sarif.count_results(out), 1)
+
     def test_required_tool_failure_keeps_usable_findings(self):
         listing = self.dir / "not-analyzed.tsv"
         self.write("ruff", [result("app.py", 2, rule="F821")])

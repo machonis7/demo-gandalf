@@ -584,15 +584,18 @@ def append_not_analyzed(path: Path, tool: str, entries: Iterable[Tuple[str, str]
 
 
 def complete_report(data: Dict[str, Any], tool: str) -> bool:
-    """Ruff and Gitleaks emit an explicit results array, even for a clean scan."""
+    """The required tools emit an explicit results array, even for a clean scan."""
     for run in data["runs"]:
         if not isinstance(run, dict) or not isinstance(run.get("results"), list):
             return False
         tool_info = run.get("tool")
         driver = tool_info.get("driver") if isinstance(tool_info, dict) else None
-        if not isinstance(driver, dict) or driver.get("name") != tool:
+        if not isinstance(driver, dict) or str(driver.get("name")).casefold() != tool.casefold():
             return False
-        if any(not isinstance(r, dict) or not r.get("ruleId") for r in run["results"]):
+        calls = run.get("invocations", [])
+        if not isinstance(calls, list) or not all(isinstance(call, dict) for call in calls):
+            return False
+        if any(not isinstance(r, dict) or not isinstance(r.get("ruleId"), str) or not r["ruleId"] for r in run["results"]):
             return False
     return True
 
@@ -622,7 +625,11 @@ def cmd_normalize(args: argparse.Namespace) -> int:
             path.unlink()
             continue
         if pending.get(path.stem) == "0":
-            del pending[path.stem]
+            if any(call.get("executionSuccessful") is False
+                   for run in data["runs"] for call in run.get("invocations") or []):
+                pending[path.stem] = "unsuccessful"
+            else:
+                del pending[path.stem]
         for art in walk_artifact_locations(data):
             uri = art.get("uri")
             if isinstance(uri, str):
@@ -662,7 +669,8 @@ def cmd_normalize(args: argparse.Namespace) -> int:
         dedupe_results(data)
         write_sarif(path, data)
     for tool, status in pending.items():
-        reason = "missing or invalid SARIF report" if status == "0" else f"exited with code {status}"
+        reason = {"0": "missing or invalid SARIF report", "unsuccessful": "SARIF reports an unsuccessful run"}.get(
+            status, f"exited with code {status}")
         print(f"normalize: {tool}: {reason}", file=sys.stderr)
         if not_analyzed is None:
             return 2
@@ -849,11 +857,20 @@ def merge_sarif(reports: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
 
 
 def cmd_merge(args: argparse.Namespace) -> int:
-    reports = [data for data in (read_sarif(Path(p)) for p in args.inputs if Path(p).is_file()) if data]
+    reports = []
+    invalid = False
+    for path in map(Path, args.inputs):
+        if not path.is_file():  # an unmatched shell glob after all files timed out
+            continue
+        data = read_sarif(path)
+        if data is None or not complete_report(data, "cppcheck"):
+            invalid = True
+            continue
+        reports.append(data)
     merged = merge_sarif(reports)
     if merged is not None:
         write_sarif(Path(args.output), merged)
-    return 0
+    return 2 if invalid else 0
 
 
 # --------------------------------------------------------------------------- #

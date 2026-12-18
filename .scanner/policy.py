@@ -306,7 +306,7 @@ def health_problems(not_analyzed: List[Tuple[str, str, str]], changes: Optional[
     elif changes is None and failed >= MIN_FAILED_FILES and failed > MAX_FAILED_SHARE * cpp_analyzed:
         problems["(whole package)"] = f"clang-tidy could not analyze {failed} of {cpp_analyzed} C/C++ files"
     for tool, uri, reason in not_analyzed:
-        if uri == "(all files)" and tool in ("ruff", "gitleaks"):
+        if uri == "(all files)":
             problems[f"({tool})"] = reason
     return sorted(problems.items())
 
@@ -523,17 +523,25 @@ def finding_section(title: str, problems: List[Problem], max_items: int) -> List
     return lines
 
 
+def read_baseline(base_dir: Path) -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
+    """A partial scan cannot establish that a problem was absent."""
+    before = read_json(base_dir / "problems.json", None)
+    info = read_json(base_dir / "result.json", {})
+    if not isinstance(before, list) or not isinstance(info, dict):
+        return [], {}
+    if info.get("scope") != "full" or info.get("analysis_health") != "passed":
+        return [], {}
+    return before, info
+
+
 def changes_since(base_dir: Path, problems: List[Problem], not_analyzed: List[Tuple[str, str, str]],
                   image: str) -> Tuple[List[Problem], List[Dict[str, Any]], List[str]]:
     """Compare a full scan with an earlier one: new problems, fixed problems, lines for the summary.
 
     Fingerprints follow the code, so a problem that only moved to another line is neither new nor fixed.
     """
-    before = read_json(base_dir / "problems.json", None)
-    info = read_json(base_dir / "result.json", {})
-    if not isinstance(before, list) or not isinstance(info, dict):
-        return [], [], []
-    if info.get("scope") != "full" or info.get("analysis_health") != "passed":
+    before, info = read_baseline(base_dir)
+    if not info:
         return [], [], []
     known = {value for p in before for value in (p["fingerprint"], *p["also"])}
     current = {f.fingerprint for p in problems for f in p.findings}
@@ -578,9 +586,9 @@ def side_effects(args: argparse.Namespace, policy: Policy, shown: List[Finding])
     changed line (their fingerprint changes with the neighbours).
     """
     base_dir, workspace = Path(args.baseline), Path(args.workspace)
-    before, info = read_json(base_dir / "problems.json", None), read_json(base_dir / "result.json", {})
+    before, info = read_baseline(base_dir)
     commit = info.get("commit")
-    if before is None or not commit or not args.image or info.get("image") != args.image:
+    if not commit or not args.image or info.get("image") != args.image:
         print("side effects: no full scan by this scanner image to compare with")
         return [], ""
     fork = (git_output(workspace, "merge-base", args.diff_base, "HEAD") or "").strip()
@@ -674,7 +682,7 @@ def cell(text: str) -> str:
 def read_json(path: Path, default: Any) -> Any:
     try:
         return json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
         return default
 
 
@@ -768,7 +776,7 @@ def cmd_gate(args: argparse.Namespace) -> int:
         lines += debt_section([p.lead for p in decided["would-block"]])
     else:
         lines += finding_section("Would block once enforced", decided["would-block"], args.max_items)
-        if args.baseline and args.diff_base:
+        if args.baseline and args.diff_base and not health:
             effects, scanned_commit = side_effects(args, policy, shown)
             lines += side_effect_section(effects, scanned_commit, args.max_items)
         lines += suppression_help(decided["block"] + decided["would-block"], args.max_items)

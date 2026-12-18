@@ -360,6 +360,13 @@ class PolicyTest(unittest.TestCase):
         self.assertEqual([p["rule"] for p in json.loads((self.reports / "problems.json").read_text())], ["cppcheck/mine"])
         # nothing to say after a scanner update, or when the earlier scan could not analyze the file
         self.assertNotIn("New in unchanged code", self.run_policy(*scan, "i2")[1])
+        baseline = json.loads((base / "result.json").read_text())
+        (base / "result.json").write_text(json.dumps({**baseline, "analysis_health": "incomplete"}))
+        self.assertNotIn("New in unchanged code", self.run_policy(*scan, "i1")[1])
+        (base / "result.json").write_text(json.dumps(baseline))
+        (self.reports / "health.tsv").write_text("(opengrep)\tfailed\n")
+        self.assertNotIn("New in unchanged code", self.run_policy(*scan, "i1")[1])
+        (self.reports / "health.tsv").unlink()
         (base / "not-analyzed.tsv").write_text("cppcheck\tother.cpp\ttimeout\n")
         self.assertNotIn("New in unchanged code", self.run_policy(*scan, "i1")[1])
         (base / "not-analyzed.tsv").write_text("")

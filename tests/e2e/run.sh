@@ -327,6 +327,18 @@ policy_scan -e POLICY_LOCKED=true -e GATE_MODE=shadow
 check "F821 blocks on a UTF-8 path" test "${rc}" -eq 1
 check "Ruff uses the tracked path" has_rule ruff F821 "пример файла.py"
 
+echo "Scenario 16: invalid analyzer configuration must not look like a clean scan"
+git -C "${WORK}/repo" checkout -q -f -B required-analyzers origin/main
+printf 'print(1)\n' > "${WORK}/repo/sample.py"
+mkdir -p "${WORK}/repo/.opengrep"
+printf 'rules: [\n' > "${WORK}/repo/.opengrep/broken.yaml"
+printf '[tool.bandit]\ntests=["B0000"]\n' > "${WORK}/repo/pyproject.toml"
+git_commit "invalid settings for two Python checks"
+policy_scan -e POLICY_LOCKED=true -e GATE_MODE=shadow
+check "analyzer failure is reported separately from findings" test "${rc}" -eq 2
+check "Opengrep failure affects health" grep -qF '(opengrep)' "${REPORTS}/health.tsv"
+check "Bandit failure affects health" grep -qF '(bandit)' "${REPORTS}/health.tsv"
+
 if [[ ${FAILURES} -ne 0 ]]; then
   echo "${FAILURES} check(s) failed. Scanner output:"
   cat "${WORK}/scan.log"

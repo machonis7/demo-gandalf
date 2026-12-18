@@ -129,8 +129,11 @@ Changes to repository-wide configuration should be approved via CODEOWNERS.
 | `HEALTH_GATE` | `enforce` | `warn`: missing analysis is reported but does not fail |
 | `POLICY_LOCKED` | `false` | `true` (set by central CI): `.scanner.env` cannot change the gate or severities |
 
-**Analysis health** requires a successful Gitleaks run and, for Python targets, a successful Ruff run. A nonzero
-exit from either tool or a missing or invalid SARIF report fails this check. A valid report with zero findings passes.
+**Analysis health** checks Gitleaks and, when scheduled, Ruff, Bandit, ShellCheck, Cppcheck and Opengrep.
+Failed runs and missing or invalid required reports fail this check. A valid report with zero findings passes.
+Individual Cppcheck timeouts and a successful file-by-file retry after an Opengrep timeout are listed as coverage
+limitations. A total loss of Cppcheck output fails the scan. Vulture, optional MISRA checks and duplication
+reports do not have this completeness check.
 Health also fails when clang-tidy could not
 analyze a file changed in the pull request, when a file stopped compiling because of an error in a changed header, or
 when no C/C++ file at all could be analyzed. Files that fail for older reasons are only listed.

@@ -244,8 +244,8 @@ policy.py check-config --report-dir "${REPORT_DIR}" --config "${WORKSPACE}/.gand
 # Files the analyzers could not process (tab-separated: tool, file, reason) end up in the summary.
 NOT_ANALYZED="${REPORT_DIR}/not-analyzed.tsv"
 : > "${NOT_ANALYZED}"
-# Ruff and Gitleaks are configured to exit 0 even with findings. A nonzero
-# status means the run failed, even if the tool left a readable report.
+# These tools are configured to exit 0 even with findings. Check the exit
+# status as well as the report, since either can be missing after a failure.
 REQUIRED_TOOLS=()
 
 if [[ "${FAIL_ON_DUPLICATION}" == "true" ]]; then
@@ -452,6 +452,8 @@ if [[ ${#CPP_FILES[@]} -gt 0 ]]; then
       : > "${out}"
     elif [[ ${rc} -ge 128 ]] || grep -qE "^(LLVM ERROR: out of memory|terminate called after throwing an instance of .std::bad_alloc)" "${out}"; then
       reason="crashed or out of memory (exit ${rc})"
+    elif [[ ${rc} -gt 1 ]]; then
+      reason="clang-tidy exited with code ${rc}"
     elif grep -q "^Error while processing " "${out}"; then
       reason="compiler errors (clang-diagnostic-error)"
     fi
@@ -462,7 +464,7 @@ if [[ ${#CPP_FILES[@]} -gt 0 ]]; then
     done_count=$(flock "${TMP_DIR}/tidy-progress" bash -c "echo >> \"\$1\"; wc -l < \"\$1\"" _ "${TMP_DIR}/tidy-progress")
     printf "    [%d/%d] %s %ds%s\n" "${done_count}" "${TIDY_TOTAL}" "${file}" "${elapsed}" "${reason:+ (${reason})}"
     exit 0
-  ' _ "${TIDY_ARGS[@]}"
+  ' _ "${TIDY_ARGS[@]}" || exit 2
   rmdir "${REPORT_DIR}/not-analyzed-logs" 2>/dev/null
   failed=$(grep -c "^clang-tidy	" "${NOT_ANALYZED}")
   if [[ "${failed}" -gt 0 ]]; then
@@ -471,7 +473,7 @@ if [[ ${#CPP_FILES[@]} -gt 0 ]]; then
   cat "${TMP_DIR}"/tidy-*.txt > "${TMP_DIR}/clang-tidy.txt" 2>/dev/null
   grep -E ': (warning|error):' "${TMP_DIR}/clang-tidy.txt" | sort -u || true
   to_sarif.py convert --tool clang-tidy --input "${TMP_DIR}/clang-tidy.txt" \
-    --output "${REPORT_DIR}/clang-tidy.sarif" --workspace "${WORKSPACE}"
+    --output "${REPORT_DIR}/clang-tidy.sarif" --workspace "${WORKSPACE}" || exit 2
 
   CPPCHECK_ARGS=(
     "--enable=warning,style,performance,portability"
@@ -505,10 +507,16 @@ if [[ ${#CPP_FILES[@]} -gt 0 ]]; then
       if [[ ${rc} -eq 124 || ${rc} -eq 137 ]]; then
         rm -f "${out}"
         printf "cppcheck\t%s\ttimeout after %ss\n" "${file}" "${CPPCHECK_FILE_TIMEOUT}" >> "${NOT_ANALYZED}"
+      elif [[ ${rc} -ne 0 || ! -s "${out}" ]]; then
+        printf "cppcheck\t%s\tfailed to produce a complete report (exit %s)\n" "${file}" "${rc}" >> "${NOT_ANALYZED}"
+        exit 1
       fi
       exit 0
     ' _ "${CPPCHECK_ARGS[@]}" "${CPPCHECK_INCLUDES[@]}"
+    batch_rc=$?
     to_sarif.py merge --output "${REPORT_DIR}/cppcheck.sarif" "${TMP_DIR}"/cppcheck/*.sarif
+    merge_rc=$?
+    REQUIRED_TOOLS+=(--required-tool cppcheck "$((batch_rc != 0 ? batch_rc : merge_rc))")
   else
     if [[ -n "${CDB_DIR}" ]]; then
       CPPCHECK_TARGETS=("--project=${CDB_DIR}/compile_commands.json")
@@ -518,6 +526,7 @@ if [[ ${#CPP_FILES[@]} -gt 0 ]]; then
     fi
     cppcheck "${CPPCHECK_ARGS[@]}" -j "${JOBS}" "${CPPCHECK_INCLUDES[@]}" "--output-file=${REPORT_DIR}/cppcheck.sarif" \
       "${CPPCHECK_TARGETS[@]}"
+    REQUIRED_TOOLS+=(--required-tool cppcheck "$?")
   fi
 
   if [[ "${ENABLE_MISRA}" == "true" ]]; then
@@ -554,9 +563,10 @@ if [[ ${#PY_FILES[@]} -gt 0 ]]; then
   REQUIRED_TOOLS+=(--required-tool ruff "$?")
   ruff check --no-cache --exit-zero "${RUFF_RULES[@]}" --output-format=concise "${PY_FILES[@]}" | tail -n 40
 
-  BANDIT_ARGS=(-q -ll -ii -f sarif -o "${REPORT_DIR}/bandit.sarif")
+  BANDIT_ARGS=(--exit-zero -q -ll -ii -f sarif -o "${REPORT_DIR}/bandit.sarif")
   grep -qE '^\[tool\.bandit' pyproject.toml 2>/dev/null && BANDIT_ARGS+=(-c pyproject.toml)
-  bandit "${BANDIT_ARGS[@]}" "${PY_FILES[@]}" >/dev/null 2>&1 || true
+  bandit "${BANDIT_ARGS[@]}" "${PY_FILES[@]}" >/dev/null 2>&1
+  REQUIRED_TOOLS+=(--required-tool bandit "$?")
 
   if [[ ${#REPO_PY_FILES[@]} -gt 0 ]]; then
     log "[Python] Vulture dead-code analysis over ${#REPO_PY_FILES[@]} repository file(s)"
@@ -575,12 +585,22 @@ if [[ ${#SH_FILES[@]} -gt 0 ]]; then
   log "[Bash] ShellCheck on ${#SH_FILES[@]} file(s)"
   # One file per process: when a sourced file (e.g. a 8k-line library) is passed together with
   # its callers, ShellCheck re-analyses it for every caller.
-  printf '%s\0' "${SH_FILES[@]}" | xargs -0 -n 1 -P "${JOBS}" shellcheck --severity="${SHELLCHECK_SEVERITY}" -f json \
-    > "${TMP_DIR}/shellcheck.json"
+  # Separate outputs avoid interleaving large JSON arrays from parallel workers.
+  mkdir -p "${TMP_DIR}/shellcheck" || exit 2
+  # shellcheck disable=SC2016  # worker arguments are expanded in the child shell
+  printf '%s\0' "${SH_FILES[@]}" | xargs -0 -n 1 -P "${JOBS}" bash -c '
+    out="$1/report.$(printf %s "$3" | md5sum | cut -c1-16)"
+    shellcheck --severity="$2" -f json -- "$3" > "$out"
+    rc=$?
+    # Exit 1 means ShellCheck found an issue in the script.
+    [[ ${rc} -le 1 && -s "$out" ]]
+  ' _ "${TMP_DIR}/shellcheck" "${SHELLCHECK_SEVERITY}"
+  REQUIRED_TOOLS+=(--required-tool shellcheck "$?")
+  cat "${TMP_DIR}"/shellcheck/report.* > "${TMP_DIR}/shellcheck.json" || exit 2
   jq -r '.[] | "\(.file):\(.line):\(.column): \(.level): \(.message) [SC\(.code)]"' \
     "${TMP_DIR}/shellcheck.json" 2>/dev/null | head -n 40
   to_sarif.py convert --tool shellcheck --input "${TMP_DIR}/shellcheck.json" \
-    --output "${REPORT_DIR}/shellcheck.sarif" --workspace "${WORKSPACE}"
+    --output "${REPORT_DIR}/shellcheck.sarif" --workspace "${WORKSPACE}" || exit 2
 fi
 
 # ---------------------------------------------------------------------------
@@ -603,10 +623,10 @@ if [[ $(( ${#CPP_FILES[@]} + ${#PY_FILES[@]} + ${#SH_FILES[@]} )) -gt 0 ]]; then
     opengrep "${OG_ARGS[@]}" "${WORKSPACE}" > "${TMP_DIR}/opengrep.txt" 2>&1
     OG_RC=$?
   fi
-  if [[ ${OG_RC} -ne 0 && ${OG_RC} -ne 1 ]]; then
+  REQUIRED_TOOLS+=(--required-tool opengrep "${OG_RC}")
+  if [[ ${OG_RC} -ne 0 ]]; then
     echo "::warning::Opengrep exited with code ${OG_RC}"
     tail -n 20 "${TMP_DIR}/opengrep.txt"
-    printf "opengrep\t(all files)\texited with code %s\n" "${OG_RC}" >> "${NOT_ANALYZED}"
   fi
 fi
 
