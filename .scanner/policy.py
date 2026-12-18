@@ -2,6 +2,7 @@
 """Gate policy for Gandalf: suppressions, analysis health, quality gate and reports.
 
 Works on the SARIF reports prepared by to_sarif.py (normalize). Subcommands:
+  check-config  Validate .gandalf.yml before anything else runs.
   suppress  Fingerprint every finding and mark those accepted in .gandalf.yml as suppressed.
   health    Decide whether the analysis itself can be trusted (code of this change was not analyzed).
   gate      Quality gate + analysis health: summary.md, result.json and the exit code.
@@ -205,14 +206,24 @@ def apply_suppressions(findings: List[Finding], entries: List[Dict[str, str]], t
     return report
 
 
+def cmd_check_config(args: argparse.Namespace) -> int:
+    """Runs before the analysis: a typo must not cost a whole build and scan."""
+    try:
+        load_suppressions(Path(args.config))
+    except ConfigError as exc:
+        problems = str(exc).splitlines()
+        for line in problems:
+            print(f"::error file={Path(args.config).name}::{escape_data(line)}")
+        (Path(args.report_dir) / "summary.md").write_text("\n".join([
+            "## Gandalf: ❌ INVALID CONFIGURATION", "", "Nothing was scanned. Fix these entries:", "",
+            *(f"- {line}" for line in problems), ""]), encoding="utf-8")
+        return EXIT_CONFIG
+    return EXIT_OK
+
+
 def cmd_suppress(args: argparse.Namespace) -> int:
     report_dir = Path(args.report_dir)
-    try:
-        entries = load_suppressions(Path(args.config))
-    except ConfigError as exc:
-        for line in str(exc).splitlines():
-            print(f"::error file={Path(args.config).name}::{escape_data(line)}")
-        return EXIT_CONFIG
+    entries = load_suppressions(Path(args.config))  # valid: checked by check-config
     reports = list(read_reports(report_dir))
     findings = [f for path, data in reports for f in load_findings(data, path.stem)]
     add_fingerprints(findings, Sources(Path(args.workspace)))
@@ -644,6 +655,9 @@ def parse_args(argv: Iterable[str]) -> argparse.Namespace:
                            help="Space-separated tool/rule regexes blocking in shadow mode")
         p.set_defaults(func=func)
         return p
+
+    p = command("check-config", cmd_check_config)
+    p.add_argument("--config", default=".gandalf.yml")
 
     p = command("suppress", cmd_suppress)
     p.add_argument("--config", default=".gandalf.yml")

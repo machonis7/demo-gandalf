@@ -178,8 +178,9 @@ OPENGREP_BLOCKING_RULES="${OPENGREP_BLOCKING_RULES:-^(bash\.curl\.security\.|c\.
 # (internal C++ repository: ~430 of 440 blocking Cppcheck findings were uninitMemberVar*/selfInitialization false positives).
 CPPCHECK_ADVISORY_RULES="${CPPCHECK_ADVISORY_RULES:-^(nullPointerRedundantCheck|uninitMemberVar|uninitMemberVarNoCtor|uninitMemberVarPrivate|selfInitialization|duplInheritedMember|noCopyConstructor|noOperatorEq|noDestructor|preprocessorErrorDirective)$}"
 # Cppcheck: dangerousTypeCast flags every C-style pointer cast, also the valid read((char *)&value, size)
-# (assimp: 108 findings); the few real aliasing bugs stay visible as warnings.
-CPPCHECK_WARNING_RULES="${CPPCHECK_WARNING_RULES:-^(dangerousTypeCast)$}"
+# (assimp: 108 findings); the few real aliasing bugs stay visible as warnings. *OutOfMemory reports every
+# unchecked malloc/strdup: worth knowing, but not a reason to stop a pull request.
+CPPCHECK_WARNING_RULES="${CPPCHECK_WARNING_RULES:-^(dangerousTypeCast|nullPointer(Arithmetic)?OutOfMemory)$}"
 # Cppcheck results meaning "this file was not parsed": listed as not analyzed instead of as findings.
 CPPCHECK_PARSE_FAILURE_RULES='^(syntaxError|internalAstError|unknownMacro|cppcheckError)$'
 ADVISORY_PATHS="${ADVISORY_PATHS-(^|/)(tests?|testing|testdata|fuzz|fuzzing|examples?|benchmarks?)/|(^|/)test_[^/]*\.py\$|_test\.(py|c|cc|cpp)\$}"
@@ -229,6 +230,7 @@ fi
 # Remove only what a previous run wrote: SCANNER_OUTPUT_DIR may point to a shared directory.
 rm -rf "${REPORT_DIR}"/*.sarif "${REPORT_DIR}/summary.md" "${REPORT_DIR}/not-analyzed.tsv" "${REPORT_DIR}/full" \
   "${REPORT_DIR}/not-analyzed-logs" "${REPORT_DIR}"/{health.tsv,suppressions.json,result.json,report.html}
+policy.py check-config --report-dir "${REPORT_DIR}" --config "${WORKSPACE}/.gandalf.yml" || exit 3
 # Files the analyzers could not process (tab-separated: tool, file, reason) end up in the summary.
 NOT_ANALYZED="${REPORT_DIR}/not-analyzed.tsv"
 : > "${NOT_ANALYZED}"

@@ -89,7 +89,7 @@ class PolicyTest(unittest.TestCase):
         snippet = summary.split("```yaml\n")[1].split("```")[0]
         config = self.ws / ".gandalf.yml"
         config.write_text(snippet)
-        self.assertEqual(self.run_policy("suppress", "--config", str(config))[0], policy.EXIT_CONFIG)
+        self.assertEqual(self.run_policy("check-config", "--config", str(config))[0], policy.EXIT_CONFIG)
         config.write_text(snippet.replace("<why this is not a defect>", "bar() never returns null"))
         self.assertEqual(self.run_policy("suppress", "--config", str(config))[0], 0)
         self.assertEqual(self.run_policy("gate")[0], 0)
@@ -99,10 +99,11 @@ class PolicyTest(unittest.TestCase):
         config = self.ws / ".gandalf.yml"
         config.write_text("exclude: [src]\nsuppressions:\n  - {rule: gitleaks/key, path: k, fingerprint: x, "
                           "reason: test key only, expires: soon}\n  - {rule: cppcheck/r, path: a.cpp}\n")
-        rc, out = self.run_policy("suppress", "--config", str(config))
+        rc, out = self.run_policy("check-config", "--config", str(config))
         self.assertEqual(rc, policy.EXIT_CONFIG)
         for text in ("central", "version: 1", "secrets cannot", "YYYY-MM-DD", "'fingerprint' is required", "'reason'"):
             self.assertIn(text, out)
+            self.assertIn(text, (self.reports / "summary.md").read_text())
 
     def test_suppression_status(self):
         today = datetime.date(2026, 12, 18)

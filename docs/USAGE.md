@@ -169,6 +169,7 @@ job summary.
 | `CLANG_TIDY_CHECKS`, `CLANG_TIDY_WERROR` | see `entrypoint.sh` | Used when the repository has no `.clang-tidy` |
 | `CLANG_TIDY_WARNING_RULES` | `unchecked-optional-access`, `signed-char-misuse`/`cert-str34-c` | clang-tidy rule-id regex reported as warning (annotated, never blocking): checks with many false alarms on real code |
 | `CPPCHECK_ADVISORY_RULES` | `nullPointerRedundantCheck`, `uninitMemberVar*`, `selfInitialization`, `duplInheritedMember` | Cppcheck rule-id regex reported as note (member checks: Cppcheck often misses constructors without system headers) |
+| `CPPCHECK_WARNING_RULES` | `dangerousTypeCast`, `nullPointerOutOfMemory`, `nullPointerArithmeticOutOfMemory` | Cppcheck rule-id regex reported as warning |
 | `RUFF_SELECT` | `E,W,F,B,C90,N,UP,SIM` | Used when the repository has no Ruff configuration |
 | `RUFF_BLOCKING_RULES` | `^(E9\|F63\|F7\|F82\|B006\|B012\|B023\|B026)` | Ruff rule-id regex reported as error (other selected rules are warnings) |
 | `RUFF_ADVISORY_RULES` | style, naming, imports, complexity, opinionated Bugbear | Ruff rule-id regex reported as note |

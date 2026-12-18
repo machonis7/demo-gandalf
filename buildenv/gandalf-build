@@ -1,7 +1,7 @@
-#!/bin/sh
+#!/bin/bash
 # Runs inside the build environment: builds /workdir/src like the package build does and records every
-# compiler call in /workdir/bw-output/compile_commands.json.
-set -eu
+# compiler call in /workdir/bw-output/compile_commands.json. Output: /workdir/bw-output/build.log.
+set -euo pipefail
 cd /workdir/src
 export HOME=/tmp/home DEB_BUILD_OPTIONS="parallel=${BUILD_JOBS:-$(nproc)} nocheck nodoc"
 export CCACHE_DIR=/workdir/ccache CCACHE_BASEDIR=/workdir/src PATH="/usr/lib/ccache:${PATH}"
@@ -10,8 +10,11 @@ export CMAKE_C_COMPILER_LAUNCHER=ccache CMAKE_CXX_COMPILER_LAUNCHER=ccache
 mkdir -p "${HOME}"
 
 # A finished debhelper step is skipped on the next run and would be missing in the compile database.
-debian/rules clean
 rm -f /workdir/bw-output/compile_commands.json
-ccache --zero-stats >/dev/null
-bear --output /workdir/bw-output/compile_commands.json -- debian/rules build-arch
-ccache --show-stats | sed -n '1,4p'
+# Statistics of this build only: several packages may build with the same cache.
+export CCACHE_STATSLOG=/tmp/ccache-stats.log
+{
+  debian/rules clean
+  bear --output /workdir/bw-output/compile_commands.json -- debian/rules build-arch
+} 2>&1 | tee /workdir/bw-output/build.log
+if [[ -s "${CCACHE_STATSLOG}" ]]; then ccache --show-log-stats | sed -n '1,4p'; fi

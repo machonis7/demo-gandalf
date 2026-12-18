@@ -97,6 +97,27 @@ class CliTest(unittest.TestCase):
                 package.scan()
         self.assertEqual(ctx.exception.code, gandalf.EXIT_ANALYSIS)
 
+    def test_build_failure_is_explained(self):
+        package = self.package()
+        package.output.mkdir(parents=True)
+        (package.output / "health.tsv").write_text("old")  # earlier scan of the same commit
+
+        def build(*_args, **_kwargs):
+            (package.bw_dir / "build.log").write_text(
+                "g++ -Werror=format -Wno-error -c a.cpp\n/workdir/src/a.cpp:1:5: error: 'x' is uninitialized\n"
+                "    1 | int a;\nmake: *** [Makefile:1: all] Error 1\n")
+            raise gandalf.GandalfError("docker run failed (exit 2)")
+
+        with mock.patch.object(package, "buildenv_image", return_value="img"), \
+                mock.patch.object(package, "docker", side_effect=build), \
+                self.assertRaises(gandalf.GandalfError) as ctx:
+            package.run()
+        self.assertEqual(ctx.exception.code, gandalf.EXIT_ANALYSIS)
+        self.assertIn("does not build", str(ctx.exception))
+        summary = (package.output / "summary.md").read_text()
+        self.assertIn("```\na.cpp:1:5: error: 'x' is uninitialized\n    1 | int a;", summary)
+        self.assertFalse((package.output / "health.tsv").exists())
+
     def test_not_a_package(self):
         with mock.patch.dict(os.environ), self.assertRaises(gandalf.GandalfError) as ctx:
             gandalf.Package(gandalf.parse_args(["run", str(self.root)]))
