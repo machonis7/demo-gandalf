@@ -57,6 +57,21 @@ class CliTest(unittest.TestCase):
         self.change("tool.py", "print(1)\n")
         self.assertFalse(self.package().cpp_in_scope())
 
+    def test_build_works_on_a_copy(self):
+        (self.src / ".gitignore").write_text("out/\n")
+        (self.src / "out").mkdir()
+        (self.src / "out" / "old.o").write_text("")
+        (self.src / "new file.cpp").write_text("int n;\n")  # not committed yet
+        (self.src / "a.cpp").unlink()
+        package = self.package()
+        package.bw_dir.mkdir(parents=True)
+        package.copy_sources()
+        self.assertFalse((package.build_src / "out").exists())
+        self.assertFalse((package.build_src / "a.cpp").exists())
+        self.assertIn("./new file.cpp\n", (package.bw_dir / "sources.txt").read_text())
+        (package.build_src / "debian" / "control").write_text("changed by the build")
+        self.assertEqual((self.src / "debian" / "control").read_text(), "Source: demo\n")
+
     def test_scan_mounts_the_build_data(self):
         package = self.package("--diff", "origin/main", "--mode", "enforce")
         with mock.patch.object(package, "cpp_in_scope", return_value=True):

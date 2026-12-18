@@ -64,6 +64,7 @@ class Package:
         self.staging = self.bw_dir / "_gandalf_staging"
         self.output = self.workspace / "GANDALF" / self.name / git(self.src, "rev-parse", "--short", "HEAD")
         self.ccache = self.workspace / "ccache"
+        self.build_src = self.workspace / "sources" / self.name
         self.timings: Dict[str, int] = {}
 
     # ------------------------------------------------------------------ steps
@@ -87,10 +88,28 @@ class Package:
         log(f"Building {self.name}")
         for path in (self.bw_dir, self.ccache):
             path.mkdir(parents=True, exist_ok=True)
+        self.copy_sources()
         self.in_buildenv(image, "gandalf-build")
         database = self.bw_dir / "compile_commands.json"
         if not database.is_file() or not json.loads(database.read_text(encoding="utf-8")):
             raise GandalfError("the build did not compile anything: compile_commands.json is empty")
+
+    def copy_sources(self) -> None:
+        """Build in a copy: package builds change tracked files (autoreconf) and leave output behind.
+
+        sources.txt lists what was copied; every other file in the copy after the build is generated.
+        """
+        names = [name for name in git(self.src, "ls-files", "-z", "--cached", "--others", "--exclude-standard").split("\0")
+                 if name and os.path.lexists(self.src / name)]
+        shutil.rmtree(self.build_src, ignore_errors=True)
+        for name in names:
+            target = self.build_src / name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            if (self.src / name).is_dir() and not (self.src / name).is_symlink():
+                shutil.copytree(self.src / name, target, symlinks=True)  # submodule
+            else:
+                shutil.copy2(self.src / name, target, follow_symlinks=False)
+        (self.bw_dir / "sources.txt").write_text("".join(f"./{name}\n" for name in sorted(names)), encoding="utf-8")
 
     def prepare(self) -> None:
         log("Snapshotting headers and generated sources")
@@ -168,7 +187,7 @@ class Package:
 
     def in_buildenv(self, image: str, script: str) -> None:
         self.docker("run", "--rm", "--user", f"{os.getuid()}:{os.getgid()}",
-                    "--volume", f"{self.src}:{SRC_PREFIX}", "--volume", f"{self.bw_dir}:/workdir/bw-output",
+                    "--volume", f"{self.build_src}:{SRC_PREFIX}", "--volume", f"{self.bw_dir}:/workdir/bw-output",
                     "--volume", f"{self.ccache}:/workdir/ccache",
                     *(["--env", f"BUILD_JOBS={self.args.jobs}"] if self.args.jobs else []), image, script)
 
