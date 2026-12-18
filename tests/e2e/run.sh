@@ -303,6 +303,21 @@ check "Ruff syntax errors keep their error level" level_is ruff invalid-syntax e
 check "would block in enforce mode" grep -qF 'ruff/invalid-syntax' "${REPORTS}/summary.md"
 policy_scan -e POLICY_LOCKED=true -e GATE_MODE=enforce
 check "syntax errors block in enforce mode" test "${rc}" -eq 1
+printf 'value = 1\n' > "${WORK}/repo/check.py"
+printf '[lint\n' > "${WORK}/repo/ruff.toml"
+git_commit "Ruff cannot load its configuration"
+policy_scan -e POLICY_LOCKED=true -e GATE_MODE=shadow
+check "failed Ruff analysis fails health in shadow mode" test "${rc}" -eq 2
+check "summary names the failed tool" grep -qF '(ruff)' "${REPORTS}/summary.md"
+
+echo "Scenario 13: Gitleaks is required even in a documentation-only change"
+git -C "${WORK}/repo" checkout -q -f -B secrets-health origin/main
+printf 'Documentation update\n' > "${WORK}/repo/README.md"
+git_commit "documentation only"
+policy_scan -e POLICY_LOCKED=true -e GATE_MODE=shadow -e GITLEAKS_CONFIG=/missing-gitleaks.toml
+check "failed Gitleaks analysis fails health" test "${rc}" -eq 2
+check "only Gitleaks failed" grep -qF '(gitleaks)' "${REPORTS}/summary.md"
+check "Ruff was not required" test ! -f "${REPORTS}/ruff.sarif"
 
 if [[ ${FAILURES} -ne 0 ]]; then
   echo "${FAILURES} check(s) failed. Scanner output:"

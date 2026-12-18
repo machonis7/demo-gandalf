@@ -161,7 +161,7 @@ def walk_artifact_locations(node: Any) -> Iterator[Dict[str, Any]]:
 def read_sarif(path: Path) -> Optional[Dict[str, Any]]:
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
         return None
     if not isinstance(data, dict) or not isinstance(data.get("runs"), list) or not data["runs"]:
         return None
@@ -581,6 +581,20 @@ def append_not_analyzed(path: Path, tool: str, entries: Iterable[Tuple[str, str]
     return len(lines)
 
 
+def complete_report(data: Dict[str, Any], tool: str) -> bool:
+    """Ruff and Gitleaks emit an explicit results array, even for a clean scan."""
+    for run in data["runs"]:
+        if not isinstance(run, dict) or not isinstance(run.get("results"), list):
+            return False
+        tool_info = run.get("tool")
+        driver = tool_info.get("driver") if isinstance(tool_info, dict) else None
+        if not isinstance(driver, dict) or driver.get("name") != tool:
+            return False
+        if any(not isinstance(r, dict) or not r.get("ruleId") for r in run["results"]):
+            return False
+    return True
+
+
 def cmd_normalize(args: argparse.Namespace) -> int:
     report_dir = Path(args.report_dir)
     workspace = Path(args.workspace)
@@ -590,6 +604,7 @@ def cmd_normalize(args: argparse.Namespace) -> int:
     path_exempt = {name.strip() for name in (args.advisory_paths_exempt or "").split(",") if name.strip()}
     parse_rules = parse_failure_rules(args.parse_failure_rule or [])
     not_analyzed = Path(args.not_analyzed) if args.not_analyzed else None
+    pending = dict(args.required_tool)
     tracked: Optional[Set[str]] = None
     if args.tracked_files:
         tracked = set(Path(args.tracked_files).read_text(encoding="utf-8").splitlines())
@@ -597,13 +612,15 @@ def cmd_normalize(args: argparse.Namespace) -> int:
     if args.excluded_files:
         excluded = set(Path(args.excluded_files).read_text(encoding="utf-8").splitlines())
     if not report_dir.exists():
-        return 0
+        return 2 if pending else 0
     for path in sarif_files(report_dir):
         data = read_sarif(path)
-        if data is None:
+        if data is None or (path.stem in pending and not complete_report(data, path.stem)):
             print(f"normalize: removing empty or invalid SARIF {path.name}", file=sys.stderr)
             path.unlink()
             continue
+        if pending.get(path.stem) == "0":
+            del pending[path.stem]
         for art in walk_artifact_locations(data):
             uri = art.get("uri")
             if isinstance(uri, str):
@@ -642,6 +659,12 @@ def cmd_normalize(args: argparse.Namespace) -> int:
             apply_advisory_paths(data, advisory_paths)
         dedupe_results(data)
         write_sarif(path, data)
+    for tool, status in pending.items():
+        reason = "missing or invalid SARIF report" if status == "0" else f"exited with code {status}"
+        print(f"normalize: {tool}: {reason}", file=sys.stderr)
+        if not_analyzed is None:
+            return 2
+        append_not_analyzed(not_analyzed, tool, [("(all files)", reason)], None)
     return 0
 
 
@@ -1299,6 +1322,8 @@ def parse_args(argv: Iterable[str]) -> argparse.Namespace:
     p.add_argument("--excluded-files", help="File listing excluded paths; findings there are dropped, except secrets")
     p.add_argument("--keep-untracked", help="Report that keeps findings in files git no longer tracks")
     p.add_argument("--not-analyzed", help="not-analyzed.tsv to append files a tool could not parse to")
+    p.add_argument("--required-tool", nargs=2, action="append", default=[], metavar=("TOOL", "EXIT_CODE"),
+                   help="Expect a successful run and a readable report for this tool")
     p.add_argument("--parse-failure-rule", action="append",
                    help="tool:regex of rule ids meaning 'file not parsed', moved from findings to --not-analyzed")
     p.set_defaults(func=cmd_normalize)

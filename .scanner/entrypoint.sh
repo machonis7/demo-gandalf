@@ -242,6 +242,9 @@ policy.py check-config --report-dir "${REPORT_DIR}" --config "${WORKSPACE}/.gand
 # Files the analyzers could not process (tab-separated: tool, file, reason) end up in the summary.
 NOT_ANALYZED="${REPORT_DIR}/not-analyzed.tsv"
 : > "${NOT_ANALYZED}"
+# Ruff and Gitleaks are configured to exit 0 even with findings. A nonzero
+# status means the run failed, even if the tool left a readable report.
+REQUIRED_TOOLS=()
 
 if [[ "${FAIL_ON_DUPLICATION}" == "true" ]]; then
   ADVISORY_TOOLS="$(echo ",${ADVISORY_TOOLS}," | sed 's/,jscpd,/,/g; s/^,//; s/,$//')"
@@ -546,6 +549,7 @@ if [[ ${#PY_FILES[@]} -gt 0 ]]; then
   fi
   ruff check --no-cache --exit-zero "${RUFF_RULES[@]}" --output-format=sarif \
     "--output-file=${REPORT_DIR}/ruff.sarif" "${PY_FILES[@]}"
+  REQUIRED_TOOLS+=(--required-tool ruff "$?")
   ruff check --no-cache --exit-zero "${RUFF_RULES[@]}" --output-format=concise "${PY_FILES[@]}" | tail -n 40
 
   BANDIT_ARGS=(-q -ll -ii -f sarif -o "${REPORT_DIR}/bandit.sarif")
@@ -618,6 +622,7 @@ else
   log "[Secrets] Gitleaks over commits ${DIFF_BASE}..HEAD"
   gitleaks git "${GL_ARGS[@]}" --log-opts="${DIFF_BASE}..HEAD" "${WORKSPACE}"
 fi
+REQUIRED_TOOLS+=(--required-tool gitleaks "$?")
 
 # ---------------------------------------------------------------------------
 # 6. Duplication: jscpd (repository-wide, filtered to clones touching changes)
@@ -670,16 +675,16 @@ to_sarif.py normalize --report-dir "${REPORT_DIR}" --workspace "${WORKSPACE}" \
   --tracked-files "${TMP_DIR}/tracked-files.txt" "${KEEP_UNTRACKED[@]}" --excluded-files "${TMP_DIR}/excluded-files.txt" \
   --not-analyzed "${NOT_ANALYZED}" --parse-failure-rule "cppcheck:${CPPCHECK_PARSE_FAILURE_RULES}" \
   --demote cppcheck:warning=note \
-  "${LEVEL_ARGS[@]}" \
-  --advisory-paths "${ADVISORY_PATHS}"
+  "${LEVEL_ARGS[@]}" "${REQUIRED_TOOLS[@]}" \
+  --advisory-paths "${ADVISORY_PATHS}" || exit 2
 policy.py suppress --report-dir "${REPORT_DIR}" --workspace "${WORKSPACE}" --scope "${SCAN_SCOPE}" \
   --not-analyzed "${NOT_ANALYZED}" --config "${WORKSPACE}/.gandalf.yml" || exit 3
 HEALTH_ARGS=(--cpp-analyzed "${TIDY_TOTAL:-0}")
 [[ "${SCAN_SCOPE}" != "full" ]] && HEALTH_ARGS+=(--diff-base "${DIFF_BASE}")
-policy.py health --report-dir "${REPORT_DIR}" --workspace "${WORKSPACE}" --not-analyzed "${NOT_ANALYZED}" "${HEALTH_ARGS[@]}"
+policy.py health --report-dir "${REPORT_DIR}" --workspace "${WORKSPACE}" --not-analyzed "${NOT_ANALYZED}" "${HEALTH_ARGS[@]}" || exit 2
 if [[ "${SCAN_SCOPE}" != "full" ]]; then
   to_sarif.py filter --report-dir "${REPORT_DIR}" --workspace "${WORKSPACE}" \
-    --diff-base "${DIFF_BASE}" --scope "${SCAN_SCOPE}" --exempt gitleaks --not-analyzed "${NOT_ANALYZED}"
+    --diff-base "${DIFF_BASE}" --scope "${SCAN_SCOPE}" --exempt gitleaks --not-analyzed "${NOT_ANALYZED}" || exit 2
 fi
 GATE_ARGS=(--report-dir "${REPORT_DIR}" --workspace "${WORKSPACE}" --not-analyzed "${NOT_ANALYZED}"
            --levels "${GATE_LEVELS}" --advisory "${ADVISORY_TOOLS}" --mode "${GATE_MODE}" --enforced-rules "${ENFORCED_RULES}")

@@ -214,6 +214,7 @@ def apply_suppressions(findings: List[Finding], entries: List[Dict[str, Any]], t
     by_fingerprint = {(f.location[0], f.fingerprint): f for f in findings if f.tool not in SECRET_TOOLS}
     report = []
     for entry in entries:
+        tool = entry["rule"].split("/")[0]
         matches = [by_key.get((entry["rule"], entry["path"], entry["fingerprint"])),
                    *(by_fingerprint.get((entry["path"], value)) for value in entry.get("also", []))]
         accepted = [finding for finding in matches if finding is not None]
@@ -224,7 +225,7 @@ def apply_suppressions(findings: List[Finding], entries: List[Dict[str, Any]], t
                 finding.result["suppressions"] = [
                     {"kind": "external", "status": "accepted", "justification": entry["reason"]}]
             status = "active"
-        elif full_scan and (entry["rule"].split("/")[0], entry["path"]) not in not_analyzed:
+        elif full_scan and (tool, entry["path"]) not in not_analyzed and (tool, "(all files)") not in not_analyzed:
             status = "stale"
         else:
             status = "unverified"
@@ -280,7 +281,8 @@ def health_problems(not_analyzed: List[Tuple[str, str, str]], changes: Optional[
 
     Pull request: changed files clang-tidy could not analyze, and files that fail to compile because
     of an error in a changed file (a broken header takes its users down with it). Files that fail for
-    other reasons are old problems and only listed. Every scope: nothing could be analyzed at all.
+    other reasons are old problems and only listed. In every scope, flag failed mandatory tools
+    and a complete loss of C/C++ coverage.
     """
     tidy = [(uri, reason) for tool, uri, reason in not_analyzed if tool == "clang-tidy"]
     problems: Dict[str, str] = {}
@@ -303,6 +305,9 @@ def health_problems(not_analyzed: List[Tuple[str, str, str]], changes: Optional[
         problems["(all C/C++ files)"] = f"clang-tidy could not analyze any of {cpp_analyzed} file(s)"
     elif changes is None and failed >= MIN_FAILED_FILES and failed > MAX_FAILED_SHARE * cpp_analyzed:
         problems["(whole package)"] = f"clang-tidy could not analyze {failed} of {cpp_analyzed} C/C++ files"
+    for tool, uri, reason in not_analyzed:
+        if uri == "(all files)" and tool in ("ruff", "gitleaks"):
+            problems[f"({tool})"] = reason
     return sorted(problems.items())
 
 
@@ -760,14 +765,14 @@ def cmd_gate(args: argparse.Namespace) -> int:
             lines += side_effect_section(effects, scanned_commit, args.max_items)
         lines += suppression_help(decided["block"] + decided["would-block"], args.max_items)
         lines += warning_section(group_problems(warnings))
+    log_dir = report_dir / "not-analyzed-logs"
     if health:
         lines += ["", "### Analysis health", "",
-                  "These files could not be analyzed, so a passed quality gate says nothing about them. "
-                  "The compiler errors are in `not-analyzed-logs/`.", ""]
+                  "Some checks did not finish or produced unusable reports. Findings may be missing.", ""]
         lines += [f"- `{uri}`: {reason}" for uri, reason in health[: args.max_items]]
         if len(health) > args.max_items:
             lines.append(f"- … and {len(health) - args.max_items} more (see health.tsv)")
-        error = first_compile_error(report_dir / "not-analyzed-logs", [uri for uri, _ in health], Path(args.workspace))
+        error = first_compile_error(log_dir, [uri for uri, _ in health], Path(args.workspace))
         if error:
             lines += ["", "First error (clang; the package compiler may accept this code):", "", "```", *error, "```"]
     lines += ["", "<details><summary>Findings per tool</summary>", "",
@@ -781,10 +786,10 @@ def cmd_gate(args: argparse.Namespace) -> int:
         lines += ["", "### Not analyzed", "", "| Tool | Reason | Files |", "|---|---|---:|"]
         lines += [f"| {tool} | {cell(reason)} | {count} |"
                   for (tool, reason), count in ts.group_not_analyzed(not_analyzed)]
-        errors = common_errors(report_dir / "not-analyzed-logs")
+        errors = common_errors(log_dir)
         if errors:
             lines += ["", "Most common compiler errors:", "", *errors]
-        lines += ["", "Full list: `not-analyzed.tsv`, compiler errors: `not-analyzed-logs/`."]
+        lines += ["", "Full list: `not-analyzed.tsv`." + (" Compiler logs: `not-analyzed-logs/`." if log_dir.is_dir() else "")]
     summary = "\n".join(lines) + "\n"
     print(summary)
     (report_dir / "summary.md").write_text(summary, encoding="utf-8")

@@ -96,6 +96,35 @@ class NormalizeAndGateTest(unittest.TestCase):
         doc = to_sarif.build_sarif(name, "", {}, results)
         (self.dir / f"{name}.sarif").write_text(json.dumps(doc))
 
+    def test_required_tool_needs_valid_output_even_on_success(self):
+        listing = self.dir / "not-analyzed.tsv"
+        path = self.dir / "gitleaks.sarif"
+        cmd = ["normalize", "--report-dir", str(self.dir), "--not-analyzed", str(listing),
+               "--required-tool", "gitleaks", "0"]
+        self.write("gitleaks", [])
+        self.assertEqual(to_sarif.main(cmd), 0)
+        self.assertTrue(path.is_file())
+        self.assertEqual(to_sarif.read_not_analyzed(listing), [])
+        path.unlink()
+        for raw in (None, b"{", b"\xff", b'{"runs":[]}', b'{"runs":[{}]}', b'{"runs":[null]}'):
+            with self.subTest(raw=raw):
+                listing.write_text("")
+                if raw is not None:
+                    path.write_bytes(raw)
+                self.assertEqual(to_sarif.main(cmd), 0)
+                self.assertFalse(path.exists())
+                self.assertEqual(to_sarif.read_not_analyzed(listing),
+                                 [("gitleaks", "(all files)", "missing or invalid SARIF report")])
+
+    def test_required_tool_failure_keeps_usable_findings(self):
+        listing = self.dir / "not-analyzed.tsv"
+        self.write("ruff", [result("app.py", 2, rule="F821")])
+        self.write("gitleaks", [])
+        to_sarif.main(["normalize", "--report-dir", str(self.dir), "--not-analyzed", str(listing),
+                       "--required-tool", "ruff", "2", "--required-tool", "gitleaks", "0"])
+        self.assertEqual(to_sarif.read_not_analyzed(listing), [("ruff", "(all files)", "exited with code 2")])
+        self.assertEqual(to_sarif.count_results(self.dir / "ruff.sarif"), 1)
+
     def test_jscpd_second_fragment_becomes_related_location(self):
         res = result("/ws/a.py", 79, end=95)
         res["message"]["text"] = "Clone detected in python, - /ws/a.py[79:28 - 95:68] and /ws/b.py[60:27 - 76:68]"

@@ -123,6 +123,21 @@ class PolicyTest(unittest.TestCase):
         pull = policy.apply_suppressions([found], entries, today, skipped, False)
         self.assertEqual([e["status"] for e in pull], ["expired", "unverified", "unverified"])
 
+    def test_failed_required_checks_affect_health_and_suppressions(self):
+        self.listing.write_text("ruff\t(all files)\texited with code 2\n"
+                                "gitleaks\t(all files)\tmissing or invalid SARIF report\n")
+        self.run_policy("health")
+        rc, summary = self.run_policy("gate", "--mode", "report", "--scope", "full")
+        self.assertEqual(rc, policy.EXIT_ANALYSIS)
+        self.assertIn("`(ruff)`: exited with code 2", summary)
+        self.assertIn("`(gitleaks)`: missing or invalid SARIF report", summary)
+        self.assertNotIn("not-analyzed-logs/", summary)
+        self.assertEqual(self.run_policy("gate", "--mode", "shadow", "--health", "warn")[0], 0)
+        self.assertEqual(json.loads((self.reports / "result.json").read_text())["analysis_health"], "incomplete")
+        entry = {"rule": "ruff/F821", "path": "app.py", "fingerprint": "a1"}
+        status = policy.apply_suppressions([], [entry], datetime.date.today(), {("ruff", "(all files)")}, True)
+        self.assertEqual(status[0]["status"], "unverified")
+
     def test_shadow_mode_blocks_enforced_rules_only(self):
         self.write("clang-tidy", [result("a.cpp", 2, "core.NullDereference")])
         shadow = ("--mode", "shadow", "--enforced-rules", "^gitleaks/ ^ruff/(F632|F821)$")
