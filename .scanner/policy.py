@@ -743,7 +743,7 @@ input,select,button{font:inherit;padding:4px 8px}input{flex:1;min-width:200px}
 details{border-top:1px solid var(--line);padding:6px 0}summary{cursor:pointer;overflow-wrap:anywhere}
 b.block{color:#c62828}b.would-block{color:#b26a00}b.suppressed{color:var(--dim)}
 code,pre{font:12px/1.5 ui-monospace,monospace}pre{overflow:auto;padding:8px;border:1px solid var(--line)}
-mark{display:inline-block;min-width:100%}.dim{color:var(--dim)}table{border-collapse:collapse}td,th{padding:2px 12px 2px 0;text-align:left}
+mark{display:inline-block;min-width:100%;background:#f9a82540;color:inherit}.dim{color:var(--dim)}table{border-collapse:collapse}td,th{padding:2px 12px 2px 0;text-align:left}
 </style></head><body><header><h1>__TITLE__</h1><p id="meta"></p></header>
 <form onsubmit="return false"><input id="q" placeholder="Filter by file, rule or message" aria-label="Filter">
 <select id="state" aria-label="State"></select><select id="tool" aria-label="Tool"></select>
@@ -766,8 +766,8 @@ function row(f){const d=el('details'),s=el('summary');s.append(el('b',f.state,f.
 d.append(s);d.ontoggle=()=>{if(d.dataset.open)return;d.dataset.open=1;
 if(f.reason)d.append(el('p','','Accepted: '+f.reason));
 if(f.code){const p=el('pre');f.code.forEach((t,i)=>{const n=f.first+i;p.append(el(n===f.line?'mark':'span','',String(n).padStart(6)+'  '+t),'\\n')});d.append(p)}
-if(f.steps)d.append(el('p','dim','How the program gets there:'),el('pre','',f.steps.join('\n')));
-if(f.also)d.append(el('p','dim','Same problem, line and rule:'),el('pre','',f.also.join('\n')));
+if(f.steps)d.append(el('p','dim','How the program gets there:'),el('pre','',f.steps.join('\\n')));
+if(f.also)d.append(el('p','dim','Same problem, line and rule:'),el('pre','',f.also.join('\\n')));
 if(f.yaml)d.append(el('p','dim','Not a defect? Entry for .gandalf.yml:'),el('pre','',f.yaml))};return d}
 ['q','state','tool','level'].forEach(i=>$(i).addEventListener('input',()=>{shown=200;draw()}));
 $('more').onclick=()=>{shown+=500;draw()};
@@ -796,7 +796,7 @@ def cmd_html(args: argparse.Namespace) -> int:
                                 "line": line, "message": finding.message, "state": state}
         if finding.suppression:
             item["reason"] = finding.suppression
-        if len(finding.steps) > 1:
+        if len(finding.steps) > 1 and finding.level != "note":
             item["steps"] = [f"{path}:{number}: {text}" for path, number, text in finding.steps]
         if len(problem.findings) > 1:
             item["also"] = [f"{f.location[1]}: {f.rule}: {f.message}" for f in problem.findings[1:]]

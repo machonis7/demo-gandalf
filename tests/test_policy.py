@@ -3,6 +3,8 @@ import datetime
 import importlib.util
 import io
 import json
+import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -240,6 +242,15 @@ class PolicyTest(unittest.TestCase):
         self.assertEqual(rc, policy.EXIT_ANALYSIS)
         self.assertIn("could not analyze 3 of 10", summary)
         self.assertIn("- 3 file(s): `'omp.h' file not found`", summary)
+
+    def test_html_script_is_valid_javascript(self):
+        script = policy.HTML_TEMPLATE.rsplit("<script>", 1)[1].split("</script>")[0]
+        for line in script.splitlines():  # an unescaped newline in the template breaks a string over two lines
+            self.assertEqual(line.count("'") % 2, 0, line)
+        if shutil.which("node"):
+            path = self.ws / "report.js"
+            path.write_text(script)
+            subprocess.run(["node", "--check", str(path)], check=True)
 
     def test_secrets_are_never_merged(self):
         self.write("gitleaks", [result("k", 1, "key"), result("k", 2, "key")])
