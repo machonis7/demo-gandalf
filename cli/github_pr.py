@@ -11,6 +11,7 @@ import base64
 import json
 import os
 import re
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -286,16 +287,34 @@ def accept(repo: str, number: int, comment_id: int, body: str, user: str, workfl
         github.call("POST", f"issues/{number}/comments", {"body": str(exc)})
         return f"rejected: {exc}"
     github.call("POST", f"issues/comments/{comment_id}/reactions", {"content": "+1"})
-    branch, text = answer
+    branch, commit, text = answer
     github.call("POST", f"issues/{number}/comments", {"body": text})
     if workflow:
-        # A commit made with the workflow token starts no workflow by itself.
+        # The scan of a commit made with the workflow token waits for an approval: start one that does not.
         github.call("POST", f"actions/workflows/{urllib.parse.quote(workflow)}/dispatches",
                     {"ref": branch, "inputs": {"pull-request": str(number)}})
+        remove_waiting_scan(github, commit, workflow)
     return "accepted"
 
 
-def commit_acceptance(github: GitHub, number: int, body: str, user: str) -> Tuple[str, str]:
+def remove_waiting_scan(github: GitHub, commit: str, workflow: str, attempts: int = 10, pause: float = 3) -> bool:
+    """Delete the scan of this commit that waits for an approval; it would keep the pull request yellow.
+
+    Waiting runs of other workflows are left for a person to approve.
+    """
+    for attempt in range(attempts):
+        if attempt:
+            time.sleep(pause)  # GitHub creates the run shortly after the commit
+        runs = github.call("GET", f"actions/runs?head_sha={commit}&event=pull_request&per_page=100")["workflow_runs"]
+        for run in runs:
+            if run["conclusion"] == "action_required" and run["path"].split("@")[0].endswith(f"/{workflow}"):
+                github.call("DELETE", f"actions/runs/{run['id']}")
+                return True
+    return False
+
+
+def commit_acceptance(github: GitHub, number: int, body: str, user: str) -> Tuple[str, str, str]:
+    """Returns the branch, the new commit and the answer."""
     permission = github.call("GET", f"collaborators/{urllib.parse.quote(user)}/permission").get("permission")
     if permission not in ("admin", "maintain", "write"):
         raise Rejected("Only people with write access to this repository can accept findings.")
@@ -332,8 +351,9 @@ def commit_acceptance(github: GitHub, number: int, body: str, user: str) -> Tupl
                 continue  # somebody pushed in between
             raise
         names = ", ".join(f"`{p['id']}`" for p in chosen)
-        return branch, (f"Accepted {names} in {result['commit']['sha']}. The scan starts again. "
-                        "Run `git pull` before your next push.")
+        commit = result["commit"]["sha"]
+        return branch, commit, (f"Accepted {names} in {commit}. The scan starts again. "
+                                "Run `git pull` before your next push.")
     raise GitHubError("unreachable")
 
 

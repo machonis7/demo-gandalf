@@ -32,6 +32,7 @@ class FakeGitHub(github_pr.GitHub):
             super().__init__(repo)
         self.issue, self.review, self.files, self.log = [], [], {}, []
         self.permission, self.fork, self.conflicts = "write", False, 0
+        self.runs = []
         self.patch = "@@ -1,2 +10,9 @@\n ctx\n" + "+new\n" * 7 + " ctx"
 
     def call(self, method, path, body=None):
@@ -43,6 +44,8 @@ class FakeGitHub(github_pr.GitHub):
             return self.review
         if method == "GET" and path.startswith("pulls/5/files"):
             return [{"filename": "src/a.c", "patch": self.patch}, {"filename": "big.bin"}]
+        if path.startswith("actions/runs?"):
+            return {"workflow_runs": self.runs}
         if path.startswith("collaborators/"):
             return {"permission": self.permission}
         if method == "GET" and path == "pulls/5":
@@ -141,7 +144,7 @@ class AcceptTest(unittest.TestCase):
         self.github.issue = [{"id": 1, "user": user or BOT, "body": github_pr.SUMMARY_MARK + github_pr.encode_problems(problems)}]
 
     def accept(self, body):
-        with mock.patch.object(github_pr, "GitHub", return_value=self.github):
+        with mock.patch.object(github_pr, "GitHub", return_value=self.github), mock.patch.object(github_pr.time, "sleep"):
             github_pr.accept("o/r", 5, 9, body, "dev", "gandalf.yml")
         return self.github.issue[-1]["body"]
 
@@ -161,6 +164,15 @@ class AcceptTest(unittest.TestCase):
             self.assertEqual([e["reason"] for e in entries], ['facade owns "it": see #7'] * 2)
             self.assertEqual(entries[1]["also"], ["beef000000000000"])
         self.assertIn("already accepted", self.accept("/gandalf accept 000001 the same one again"))
+
+    def test_only_the_waiting_scan_is_removed(self):
+        def run(number, name, conclusion):
+            return {"id": number, "path": f".github/workflows/{name}", "conclusion": conclusion}
+
+        self.github.runs = [run(1, "tests.yml", "action_required"), run(2, "gandalf.yml", "success"),
+                            run(3, "gandalf.yml", "action_required")]
+        self.accept("/gandalf accept 000001 a good long reason")
+        self.assertEqual([p for m, p, _ in self.github.log if m == "DELETE"], ["actions/runs/3"])
 
     def test_rejections_explain_themselves_and_commit_nothing(self):
         for body, expected in (

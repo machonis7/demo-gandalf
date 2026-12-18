@@ -18,6 +18,12 @@ on:
         description: JSON list of runner labels. Not the builder, it may be busy with a scan
         type: string
         default: '["ubuntu-latest"]'
+    secrets:
+      token:
+        description: >-
+          Optional token of a GitHub App (contents and pull-requests: write). Its commits start every workflow of the
+          repository; after commits with the default token, workflows other than the scan wait for an approval
+        required: false
 
 jobs:
   accept:
@@ -40,10 +46,13 @@ jobs:
           persist-credentials: false
       - name: Accept
         env:
-          GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ secrets.token || github.token }}
           PR_NUMBER: ${{ github.event.issue.number }}
           COMMENT_ID: ${{ github.event.comment.id }}
           COMMENT_BODY: ${{ github.event.comment.body }}
           COMMENT_USER: ${{ github.event.comment.user.login }}
           SCAN_WORKFLOW: ${{ inputs.scan-workflow }}
-        run: python3 cli/github_pr.py
+          APP_TOKEN: ${{ secrets.token != '' }}
+        run: |
+          [[ "${APP_TOKEN}" == "true" ]] && SCAN_WORKFLOW=""  # its commit starts the scan
+          python3 cli/github_pr.py
