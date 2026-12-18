@@ -159,7 +159,7 @@ class PolicyTest(unittest.TestCase):
         self.assertEqual(policy.health_problems(entries, changes, logs, self.ws, 50), [
             ("src/changed.cpp", "timeout after 600s"), ("src/user.cpp", "does not compile since inc/a.h changed")])
         self.assertEqual(policy.health_problems(entries, None, logs, self.ws, 50), [])
-        self.assertEqual(len(policy.health_problems(entries, None, logs, self.ws, 3)), 1)  # nothing analyzed at all
+        self.assertEqual(policy.health_problems(entries, None, logs, self.ws, 3)[0][0], "(all C/C++ files)")  # nothing analyzed at all
 
     def test_gate_reports_health_separately(self):
         self.write("clang-tidy", [])
@@ -171,6 +171,14 @@ class PolicyTest(unittest.TestCase):
         self.assertIn("clang-tidy 2 of 10 C/C++ files (20 %)", summary)
         self.assertIn("1 of 10 C/C++ files are not part of this build and were not analyzed: `t.cpp`.", summary)
         self.assertIn("| Quality gate | ✅ PASSED", summary)
+        self.assertNotIn("First error", summary)
+        logs = self.reports / "not-analyzed-logs"
+        logs.mkdir()
+        (logs / "a.cpp.txt").write_text(f"1 error generated.\n{self.ws}/a.cpp:2:1: error: unknown type "
+                                        "[clang-diagnostic-error]\n    2 | foo();\n")
+        _, summary = self.run_policy("gate")
+        self.assertIn("a.cpp:2:1: error: unknown type [clang-diagnostic-error]\n    2 | foo();", summary)
+        self.assertNotIn(str(self.ws), summary)
         self.assertEqual(self.run_policy("gate", "--health", "warn")[0], 0)
         self.write("clang-tidy", [result("a.cpp", 2)])
         self.assertEqual(self.run_policy("gate")[0], policy.EXIT_QUALITY)

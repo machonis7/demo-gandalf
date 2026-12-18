@@ -141,7 +141,8 @@ cli/gandalf run path/to/package                      # whole package
 cli/gandalf run path/to/package --diff origin/main   # only what a pull request changes
 ```
 
-Pull requests without C/C++ changes skip the build.
+Pull requests without C/C++ changes skip the build. The build runs in a copy, the checkout is not modified. A changed
+header is analyzed through the files that include it, directly or through other headers.
 
 ## Repository configuration (`.scanner.env`)
 

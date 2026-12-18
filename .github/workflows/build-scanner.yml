@@ -60,6 +60,7 @@ jobs:
     name: Build & Test (${{ matrix.arch }})
     needs: test
     strategy:
+      fail-fast: false
       matrix:
         include:
           - { arch: amd64, runner: ubuntu-latest, trivy: Linux-64bit, trivy_sha256: c9504e6ff8184b91e8e7266c84ad8538f76347f1e5488e07cb083855883cd9a6 }

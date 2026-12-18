@@ -65,6 +65,7 @@ git_commit() {
 
 mkdir -p "${WORK}/repo"
 git -C "${WORK}/repo" init -q -b main
+echo "sarif-reports/" >> "${WORK}/repo/.git/info/exclude"  # reports are never committed
 cp -R "${HERE}/base/." "${WORK}/repo/"
 git_commit "legacy baseline"
 git -C "${WORK}/repo" update-ref refs/remotes/origin/main HEAD

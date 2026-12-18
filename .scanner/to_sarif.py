@@ -7,6 +7,7 @@ Subcommands:
   filter     Keep only results that touch lines/files changed in the pull request.
   merge      Combine several SARIF files of one tool into one run (Cppcheck per-file mode).
   compile-db Copy compile_commands.json with absolute paths, sanitized for clang and Cppcheck.
+  affected   List the translation units that include one of the given headers, directly or not.
   tidy-errors Extract the errors from clang-tidy output of a file that could not be analyzed.
 """
 
@@ -1055,6 +1056,53 @@ def cmd_compile_db(args: argparse.Namespace) -> int:
 
 
 # --------------------------------------------------------------------------- #
+# affected
+# --------------------------------------------------------------------------- #
+INCLUDE_RE = re.compile(r'^[ \t]*#[ \t]*(?:include|include_next|import)[ \t]+(?:["<]([^">\n]+)[">]|(\S))', re.M)
+CPP_UNITS = (".c", ".cc", ".cpp", ".cxx")
+
+
+def affected_units(changed: Iterable[str], sources: Dict[str, str]) -> List[str]:
+    """Translation units including a changed header, from the text of the sources ({path: content}).
+
+    Headers are matched by file name only, so include directories do not matter: another header of the
+    same name adds files to the analysis but never hides one. `#include MACRO` counts as any header.
+    """
+    includers: Dict[str, Set[str]] = {}
+    any_header: Set[str] = set()
+    for path, text in sources.items():
+        for name, macro in INCLUDE_RE.findall(text):
+            if macro:
+                any_header.add(path)
+            else:
+                includers.setdefault(name.rsplit("/", 1)[-1], set()).add(path)
+    affected: Set[str] = set(any_header)
+    queue = list(changed) + list(any_header)
+    while queue:
+        for path in includers.get(queue.pop().rsplit("/", 1)[-1], ()):
+            if path not in affected:
+                affected.add(path)
+                queue.append(path)
+    return sorted(path for path in affected if path.endswith(CPP_UNITS))
+
+
+def cmd_affected(args: argparse.Namespace) -> int:
+    sources = {}
+    for root, listing in ((args.workspace, args.files), (args.generated_src_dir, None)):
+        if not root:
+            continue
+        base = Path(root)
+        names = Path(listing).read_text(encoding="utf-8").splitlines() if listing else \
+            [p.relative_to(base).as_posix() for p in base.rglob("*") if p.is_file()]
+        for name in names:
+            path = base / name
+            if path.is_file():
+                sources[name] = path.read_text(encoding="utf-8", errors="replace")
+    print("\n".join(affected_units(args.headers, sources)))
+    return 0
+
+
+# --------------------------------------------------------------------------- #
 # CLI
 # --------------------------------------------------------------------------- #
 def parse_args(argv: Iterable[str]) -> argparse.Namespace:
@@ -1105,6 +1153,13 @@ def parse_args(argv: Iterable[str]) -> argparse.Namespace:
     p.add_argument("--generated-src-dir", help="Mounted generated sources root mirroring workspace layout")
     p.add_argument("--sanitize-clang", action="store_true", help="Drop GCC-only/linker flags for clang-tidy")
     p.set_defaults(func=cmd_compile_db)
+
+    p = sub.add_parser("affected", help="Translation units that include a changed header")
+    p.add_argument("--workspace", default=".")
+    p.add_argument("--files", required=True, help="File listing the C/C++ files of the repository")
+    p.add_argument("--generated-src-dir", default="")
+    p.add_argument("headers", nargs="+")
+    p.set_defaults(func=cmd_affected)
 
     p = sub.add_parser("tidy-errors", help="Errors of clang-tidy output (for not-analyzed-logs/)")
     p.add_argument("--input", required=True)

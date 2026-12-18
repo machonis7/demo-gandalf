@@ -243,8 +243,6 @@ def health_problems(not_analyzed: List[Tuple[str, str, str]], changes: Optional[
     """
     tidy = [(uri, reason) for tool, uri, reason in not_analyzed if tool == "clang-tidy"]
     problems: Dict[str, str] = {}
-    if cpp_analyzed and len({uri for uri, _ in tidy}) >= cpp_analyzed:
-        problems["(all C/C++ files)"] = f"clang-tidy could not analyze any of {cpp_analyzed} file(s)"
     if changes is not None:
         for uri, reason in tidy:
             if uri in changes:
@@ -259,7 +257,25 @@ def health_problems(not_analyzed: List[Tuple[str, str, str]], changes: Optional[
                 if culprit in changes:
                     problems[uri] = f"does not compile since {culprit} changed"
                     break
+    if not problems and cpp_analyzed and len({uri for uri, _ in tidy}) >= cpp_analyzed:
+        problems["(all C/C++ files)"] = f"clang-tidy could not analyze any of {cpp_analyzed} file(s)"
     return sorted(problems.items())
+
+
+def first_compile_error(log_dir: Path, uris: List[str], workspace: Path) -> List[str]:
+    """First compiler error of these files with its code lines, enough to fix it without the artifact."""
+    for uri in uris:
+        log = log_dir / (uri.replace("/", "_") + ".txt")
+        lines = log.read_text(encoding="utf-8", errors="replace").splitlines() if log.is_file() else []
+        for index, line in enumerate(lines):
+            if COMPILE_ERROR_RE.match(line):
+                block = [line]
+                for extra in lines[index + 1: index + 12]:
+                    if COMPILE_ERROR_RE.match(extra):
+                        break
+                    block.append(extra)
+                return [text.replace(f"{workspace.resolve()}/", "") for text in block]
+    return []
 
 
 def cmd_health(args: argparse.Namespace) -> int:
@@ -446,6 +462,9 @@ def cmd_gate(args: argparse.Namespace) -> int:
         lines += ["", f"{len(not_built)} of {args.cpp_files} C/C++ files are not part of this build and were not analyzed"
                   + (": " + ", ".join(f"`{uri}`" for _, uri, _ in not_built) if len(not_built) <= 5 else "") + "."]
     lines += finding_section("Blocking findings", decided["block"], args.max_items)
+    if any(f.tool in SECRET_TOOLS for f in decided["block"]):
+        lines += ["", "**Secrets:** revoke the secret first, everybody with access to the repository has it. Then remove it "
+                  "and rewrite the branch: it stays in the history otherwise. Test data: `.gitleaksignore`."]
     if args.scope == "full":
         lines += debt_section(decided["would-block"])
     else:
@@ -458,6 +477,9 @@ def cmd_gate(args: argparse.Namespace) -> int:
         lines += [f"- `{uri}`: {reason}" for uri, reason in health[: args.max_items]]
         if len(health) > args.max_items:
             lines.append(f"- … and {len(health) - args.max_items} more (see health.tsv)")
+        error = first_compile_error(report_dir / "not-analyzed-logs", [uri for uri, _ in health], Path(args.workspace))
+        if error:
+            lines += ["", "First error (clang; the package compiler may accept this code):", "", "```", *error, "```"]
     lines += ["", "### Findings per tool", "",
               "| Tool | In scanned files | In scope | error | warning | note | Suppressed | Blocking |"
               + (" Would block |" if policy.mode != "enforce" else ""),

@@ -277,13 +277,13 @@ fi
 CPP_FILES=()
 PY_FILES=()
 SH_FILES=()
-HEADER_CHANGED=0
+CHANGED_HEADERS=()
 for f in "${TARGETS[@]}"; do
   [[ -f "${f}" ]] || continue
   is_excluded "${f}" && continue
   case "${f}" in
     *.c|*.cc|*.cpp|*.cxx) CPP_FILES+=("${f}") ;;
-    *.h|*.hh|*.hpp|*.hxx|*.inl) HEADER_CHANGED=1 ;;
+    *.h|*.hh|*.hpp|*.hxx|*.inl) CHANGED_HEADERS+=("${f}") ;;
     *.py) PY_FILES+=("${f}") ;;
     *.sh|*.bash) SH_FILES+=("${f}") ;;
     *)
@@ -302,9 +302,15 @@ repo_files() {
   done < <(git ls-files "$@")
 }
 
-if [[ "${HEADER_CHANGED}" -eq 1 && "${SCAN_SCOPE}" != "full" ]]; then
-  log "C/C++ header changed; analysing all translation units (findings are still filtered to changed code)."
-  mapfile -t CPP_FILES < <(repo_files '*.c' '*.cc' '*.cpp' '*.cxx')
+if [[ ${#CHANGED_HEADERS[@]} -gt 0 && "${SCAN_SCOPE}" != "full" ]]; then
+  # A header is analyzed through the files that include it; findings are still filtered to changed code.
+  repo_files '*.c' '*.cc' '*.cpp' '*.cxx' '*.h' '*.hh' '*.hpp' '*.hxx' '*.inl' > "${TMP_DIR}/cpp-files.txt"
+  mapfile -t CPP_FILES < <({
+    [[ ${#CPP_FILES[@]} -gt 0 ]] && printf '%s\n' "${CPP_FILES[@]}"
+    to_sarif.py affected --files "${TMP_DIR}/cpp-files.txt" --generated-src-dir "${GENERATED_SRC_DIR:-}" \
+      "${CHANGED_HEADERS[@]}" | grep -xFf "${TMP_DIR}/cpp-files.txt"
+  } | sort -u)
+  log "${#CHANGED_HEADERS[@]} C/C++ header(s) changed: analysing ${#CPP_FILES[@]} file(s) that are changed or include them"
 fi
 mapfile -t REPO_PY_FILES < <(repo_files '*.py')
 

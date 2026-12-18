@@ -6,6 +6,8 @@ ENV DEBIAN_FRONTEND=noninteractive
 RUN apt-get update && apt-get install -y --no-install-recommends \
         bear build-essential ca-certificates ccache devscripts equivs git python3 \
     && rm -rf /var/lib/apt/lists/*
+# Debian has no ccache links for cc and c++, the names configure scripts and make use first.
+RUN ln -s ../../bin/ccache /usr/lib/ccache/cc && ln -s ../../bin/ccache /usr/lib/ccache/c++
 COPY control /tmp/control
 RUN apt-get update \
     && cd /tmp && mk-build-deps --install --remove --tool 'apt-get -y --no-install-recommends' /tmp/control \

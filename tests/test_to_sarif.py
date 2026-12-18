@@ -118,7 +118,9 @@ class NormalizeAndGateTest(unittest.TestCase):
 
     def test_rule_level_override(self):
         normalize = ["normalize", "--report-dir", str(self.dir), "--rule-level", "ruff:^(E|W)=note"]
-        levels = lambda: [r["level"] for r in json.loads((self.dir / "ruff.sarif").read_text())["runs"][0]["results"]]
+        def levels():
+            return [r["level"] for r in json.loads((self.dir / "ruff.sarif").read_text())["runs"][0]["results"]]
+
         self.write("ruff", [result("a.py", 1, level="error", rule="E501"), result("a.py", 2, level="error", rule="B006")])
         to_sarif.main(normalize)
         self.assertEqual(levels(), ["note", "error"])
@@ -409,6 +411,16 @@ class BuildServerIntegrationTest(unittest.TestCase):
         out = to_sarif.tidy_error_blocks(raw, max_lines=3)
         self.assertEqual(out.splitlines(), ['LLVM ERROR: Cannot chdir into "/workspace/build/src"!', "Stack dump:",
                                             "0. Program arguments: clang-tidy"])
+
+    def test_affected_units_follow_includes(self):
+        sources = {
+            "inc/a.h": "", "inc/b.h": '#include "a.h"\n', "src/direct.cpp": "  #  include <lib/a.h>\n",
+            "src/indirect.cc": '#include "../inc/b.h"\n', "src/other.cpp": '#include "c.h"\n// #include "a.h"\n',
+            "src/macro.c": "#include CONFIG_HEADER\n", "gen/x.pb.cc": '#include "x.pb.h"\n', "gen/x.pb.h": '#include "b.h"\n',
+        }
+        self.assertEqual(to_sarif.affected_units(["inc/a.h"], sources),
+                         ["gen/x.pb.cc", "src/direct.cpp", "src/indirect.cc", "src/macro.c"])
+        self.assertEqual(to_sarif.affected_units(["c.h"], sources), ["src/macro.c", "src/other.cpp"])
 
     def test_group_not_analyzed_folds_line_numbers(self):
         groups = to_sarif.group_not_analyzed([
