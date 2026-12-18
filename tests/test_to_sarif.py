@@ -340,6 +340,15 @@ class BuildServerIntegrationTest(unittest.TestCase):
             self.assertNotIn(f"-I{sysroot}", cpp_entry["arguments"])
             self.assertIn(f"-I{sysroot}/vendor-sdk/1.0", cpp_entry["arguments"])
 
+    def test_include_directories_outside_usr_include(self):
+        with tempfile.TemporaryDirectory() as sysroot:
+            glib = "/usr/lib/aarch64-linux-gnu/glib-2.0/include"
+            Path(sysroot + "/_root" + glib).mkdir(parents=True)
+            entry = {"directory": "/", "file": "/a.c", "arguments": ["cc", f"-I{glib}", "-I/usr/lib/none", "-c", "/a.c"]}
+            args = to_sarif.absolutize_entry(entry, sysroot_include=sysroot, sanitize_clang=True)["arguments"]
+            self.assertIn(f"-isystem{sysroot}/_root{glib}", args)
+            self.assertIn("-I/usr/lib/none", args)
+
     def test_compile_db_uses_the_originals_of_copied_sources(self):
         # expat: debian/rules copies expat/ to src/ and srcw/ and compiles the copies
         tmp = tempfile.TemporaryDirectory()

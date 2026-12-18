@@ -567,7 +567,7 @@ def side_effects(args: argparse.Namespace, policy: Policy, shown: List[Finding])
     """Findings a pull request causes in lines it does not change, and the commit of the full scan they are missing in.
 
     A changed function can break its callers. Everything that has another possible explanation is left out: another
-    scanner, files the target branch changed since that scan, files it could not analyze, old findings next to a
+    scanner, files the target branch changed between that scan and the branch point, files it could not analyze, old findings next to a
     changed line (their fingerprint changes with the neighbours).
     """
     base_dir, workspace = Path(args.baseline), Path(args.workspace)
@@ -577,8 +577,9 @@ def side_effects(args: argparse.Namespace, policy: Policy, shown: List[Finding])
         print("side effects: no full scan by this scanner image to compare with")
         return [], ""
     fork = (git_output(workspace, "merge-base", args.diff_base, "HEAD") or "").strip()
-    if not fork or git_output(workspace, "merge-base", "--is-ancestor", commit, fork) is None:
-        print(f"side effects: the full scan of {commit} is not in the history of this branch")
+    # The scan may be older than the branch, or newer when the branch is behind its target.
+    if not fork or all(git_output(workspace, "merge-base", "--is-ancestor", *pair) is None for pair in ((commit, fork), (fork, commit))):
+        print(f"side effects: the full scan of {commit} is not in the history of the target branch")
         return [], ""
     moved = set((git_output(workspace, "diff", "--name-only", commit, fork) or "").splitlines())
     skipped = {(tool, uri) for tool, uri, reason in ts.read_not_analyzed(base_dir / "not-analyzed.tsv")

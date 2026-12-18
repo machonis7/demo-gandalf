@@ -165,7 +165,7 @@ branch in the GitHub Actions cache; GitHub deletes a cache that was not used for
 A pull request scan with the same option (the workflow passes the last full scan of the target branch) also lists
 **New in unchanged code**: findings of blocking level that the full scan did not have, for example a caller that now gets
 a null pointer. They never block. Nothing is listed if the scanner image changed since the full scan, and files that the
-target branch changed since then, or that the full scan could not analyze, are left out.
+target branch changed between that scan and the point where the branch starts, or that the full scan could not analyze, are left out.
 
 ## Repository configuration (`.scanner.env`)
 

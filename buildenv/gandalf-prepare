@@ -1,6 +1,6 @@
 #!/bin/sh
 # Runs inside the build environment after the build: snapshots what the scanner needs and cannot get from git.
-#   usr-include  the headers the package was compiled against
+#   usr-include  the headers the package was compiled against; _root/ has those from outside /usr/include
 #   gen-src      generated C/C++ files, laid out like the source tree
 set -eu
 cd /workdir/src
@@ -17,9 +17,21 @@ rm "${staging}/case"
 (cd /usr/include && find . \( -type f -o -type l \) | sort | awk "${filter}" | tar -T - -cf -) \
   | tar -xf - -C "${staging}/usr-include"
 
-# Generated: C/C++ files that were not copied from the checkout. debian/ holds packaging output, not sources.
-find . -type d \( -name CMakeFiles -o -path ./debian \) -prune -o -type f \( -name '*.h' -o -name '*.hh' -o -name '*.hpp' \
-    -o -name '*.hxx' -o -name '*.inl' -o -name '*.c' -o -name '*.cc' -o -name '*.cpp' -o -name '*.cxx' \) -print \
+# Include directories elsewhere, as named in the compiler calls: glibconfig.h is in /usr/lib/<arch>/glib-2.0/include.
+# Not those of the compiler itself, clang has its own.
+grep -oE '"(-I|-isystem)?/(usr|opt)/[^" ]+' /workdir/bw-output/compile_commands.json | sed -E 's/^"(-I|-isystem)?//' | sort -u \
+  | while read -r dir; do
+    case "${dir}" in /usr/include|/usr/include/*|/usr/lib/gcc/*|/usr/lib/llvm*) continue ;; esac
+    [ ! -d "${dir}" ] || find "${dir}" -type f \( -name '*.h' -o -name '*.hh' -o -name '*.hpp' -o -name '*.hxx' -o -name '*.inc' \)
+  done | sort -u > "${staging}/elsewhere"
+mkdir "${staging}/usr-include/_root"
+sed 's|^/||' "${staging}/elsewhere" | tar -C / -T - -cf - | tar -xf - -C "${staging}/usr-include/_root"
+rm "${staging}/elsewhere"
+
+# Generated: C/C++ files that were not copied from the checkout.
+# Some packages build inside debian/ (ImageMagick: debian/build-quantum-q16); debian/<package>/usr is packaging output.
+find . -type d \( -name CMakeFiles -o -path './debian/*/usr' \) -prune -o -type f \( -name '*.h' -o -name '*.hh' -o -name '*.hpp' \
+    -o -name '*.hxx' -o -name '*.inl' -o -name '*.inc' -o -name '*.ipp' -o -name '*.tcc' -o -name '*.def' -o -name '*.c' -o -name '*.cc' -o -name '*.cpp' -o -name '*.cxx' \) -print \
   | awk 'NR == FNR { tracked[$0]; next } !($0 in tracked)' /workdir/bw-output/sources.txt - \
   | tar -T - -cf - | tar -xf - -C "${staging}/gen-src"
 echo "I: $(find "${staging}/gen-src" -type f | wc -l) generated file(s), $(du -sh "${staging}/usr-include" | cut -f1) of headers" >&2

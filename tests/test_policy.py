@@ -319,6 +319,19 @@ class PolicyTest(unittest.TestCase):
         (self.ws / "other.cpp").write_text((self.ws / "other.cpp").read_text() + "nine();\n")
         git("commit", "-q", "-a", "-m", "main goes on")
         git("checkout", "-q", "pr")
+        info = json.loads((base / "result.json").read_text())
+        (base / "result.json").write_text(json.dumps({**info, "commit": git("rev-parse", "main")}))
+        self.assertNotIn("New in unchanged code", self.run_policy(*scan, "i1")[1])  # behind main, which changed this file
+        git("branch", "-q", "-f", "main", "main~1")
+        tree = git("commit-tree", "main^{tree}", "-p", "main", "-m", "main changes nothing here")
+        git("update-ref", "refs/heads/main", tree)
+        (base / "result.json").write_text(json.dumps({**info, "commit": tree}))
+        self.assertIn("### New in unchanged code (1)", self.run_policy(*scan, "i1")[1])  # behind main, same file
+        (base / "result.json").write_text(json.dumps(info))
+        git("checkout", "-q", "main")
+        (self.ws / "other.cpp").write_text((self.ws / "other.cpp").read_text() + "nine();\n")
+        git("commit", "-q", "-a", "-m", "main changes the file")
+        git("checkout", "-q", "pr")
         git("rebase", "-q", "main")
         self.assertNotIn("New in unchanged code", self.run_policy(*scan, "i1")[1])
 

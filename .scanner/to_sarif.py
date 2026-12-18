@@ -920,7 +920,9 @@ def _remap_sysroot_include(value: str, sysroot_include: str) -> str:
         return sr
     if value.startswith("/usr/include/"):
         return sr + value[len("/usr/include"):]
-    return value
+    # gandalf-prepare keeps include directories from elsewhere (/usr/lib/<arch>/glib-2.0/include) in _root/
+    elsewhere = f"{sr}/_root{value}"
+    return elsewhere if value.startswith("/") and os.path.isdir(elsewhere) else value
 
 
 def _sysroot_cpp_flags(sysroot_include: str, is_cxx: bool) -> List[str]:
