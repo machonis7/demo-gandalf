@@ -1,0 +1,419 @@
+rules:
+- id: c-taint-command-injection
+  mode: taint
+  message: Untrusted input (argv, environment, file or network data) flows into a command execution function.
+    Validate it against an allow-list or use execve() with a fixed program path and separate arguments.
+  severity: ERROR
+  languages:
+  - c
+  - cpp
+  options:
+    interfile: true
+    taint_intrafile: true
+  metadata:
+    category: security
+    subcategory:
+    - vuln
+    cwe:
+    - 'CWE-78: OS Command Injection'
+    cert:
+    - ENV33-C
+    confidence: MEDIUM
+  pattern-sources:
+  - pattern: argv[$I]
+  - pattern: getenv(...)
+  - pattern: std::getenv(...)
+  - pattern: std::getenv(...)
+  - pattern: secure_getenv(...)
+  - by-side-effect: true
+    patterns:
+    - pattern-either:
+      - pattern: fgets($BUF, ...)
+      - pattern: std::fgets($BUF, ...)
+      - pattern: gets($BUF)
+      - pattern: read($FD, $BUF, ...)
+      - pattern: recv($FD, $BUF, ...)
+      - pattern: recvfrom($FD, $BUF, ...)
+      - pattern: fread($BUF, ...)
+      - pattern: std::fread($BUF, ...)
+      - pattern: scanf($FMT, ..., $BUF, ...)
+      - pattern: std::scanf($FMT, ..., $BUF, ...)
+      - pattern: fscanf($F, $FMT, ..., $BUF, ...)
+      - pattern: std::fscanf($F, $FMT, ..., $BUF, ...)
+      - pattern: std::getline($IN, $BUF, ...)
+      - pattern: std::cin >> $BUF
+    - focus-metavariable: $BUF
+  pattern-sinks:
+  - pattern: system(...)
+  - pattern: std::system(...)
+  - pattern: popen(...)
+  - pattern: std::popen(...)
+  - pattern: execl(...)
+  - pattern: execlp(...)
+  - pattern: execle(...)
+  - pattern: execv(...)
+  - pattern: execvp(...)
+  pattern-propagators:
+  - pattern: snprintf($D, $N, $F, ..., $S, ...)
+    from: $S
+    to: $D
+  - pattern: std::snprintf($D, $N, $F, ..., $S, ...)
+    from: $S
+    to: $D
+  - pattern: sprintf($D, $F, ..., $S, ...)
+    from: $S
+    to: $D
+  - pattern: std::sprintf($D, $F, ..., $S, ...)
+    from: $S
+    to: $D
+  - pattern: strcpy($D, $S)
+    from: $S
+    to: $D
+  - pattern: std::strcpy($D, $S)
+    from: $S
+    to: $D
+  - pattern: strncpy($D, $S, ...)
+    from: $S
+    to: $D
+  - pattern: std::strncpy($D, $S, ...)
+    from: $S
+    to: $D
+  - pattern: strcat($D, $S)
+    from: $S
+    to: $D
+  - pattern: std::strcat($D, $S)
+    from: $S
+    to: $D
+  - pattern: strncat($D, $S, ...)
+    from: $S
+    to: $D
+  - pattern: std::strncat($D, $S, ...)
+    from: $S
+    to: $D
+  - pattern: memcpy($D, $S, ...)
+    from: $S
+    to: $D
+  - pattern: std::memcpy($D, $S, ...)
+    from: $S
+    to: $D
+  - pattern: $D.append($S)
+    from: $S
+    to: $D
+  - pattern: $D += $S
+    from: $S
+    to: $D
+- id: c-taint-format-string
+  mode: taint
+  message: Untrusted input is used as a format string. Use a constant format such as printf("%s", value).
+  severity: ERROR
+  languages:
+  - c
+  - cpp
+  options:
+    interfile: true
+    taint_intrafile: true
+  metadata:
+    category: security
+    subcategory:
+    - vuln
+    cwe:
+    - 'CWE-134: Use of Externally-Controlled Format String'
+    cert:
+    - FIO30-C
+    confidence: HIGH
+  pattern-sources:
+  - pattern: argv[$I]
+  - pattern: getenv(...)
+  - pattern: std::getenv(...)
+  - pattern: std::getenv(...)
+  - pattern: secure_getenv(...)
+  - by-side-effect: true
+    patterns:
+    - pattern-either:
+      - pattern: fgets($BUF, ...)
+      - pattern: std::fgets($BUF, ...)
+      - pattern: gets($BUF)
+      - pattern: read($FD, $BUF, ...)
+      - pattern: recv($FD, $BUF, ...)
+      - pattern: recvfrom($FD, $BUF, ...)
+      - pattern: fread($BUF, ...)
+      - pattern: std::fread($BUF, ...)
+      - pattern: scanf($FMT, ..., $BUF, ...)
+      - pattern: std::scanf($FMT, ..., $BUF, ...)
+      - pattern: fscanf($F, $FMT, ..., $BUF, ...)
+      - pattern: std::fscanf($F, $FMT, ..., $BUF, ...)
+      - pattern: std::getline($IN, $BUF, ...)
+      - pattern: std::cin >> $BUF
+    - focus-metavariable: $BUF
+  pattern-sinks:
+  - patterns:
+    - pattern-either:
+      - pattern-inside: printf($FMT, ...)
+      - pattern-inside: std::printf($FMT, ...)
+      - pattern-inside: fprintf($S, $FMT, ...)
+      - pattern-inside: std::fprintf($S, $FMT, ...)
+      - pattern-inside: sprintf($D, $FMT, ...)
+      - pattern-inside: std::sprintf($D, $FMT, ...)
+      - pattern-inside: snprintf($D, $N, $FMT, ...)
+      - pattern-inside: std::snprintf($D, $N, $FMT, ...)
+      - pattern-inside: syslog($P, $FMT, ...)
+    - pattern: $FMT
+  pattern-propagators:
+  - pattern: snprintf($D, $N, $F, ..., $S, ...)
+    from: $S
+    to: $D
+  - pattern: std::snprintf($D, $N, $F, ..., $S, ...)
+    from: $S
+    to: $D
+  - pattern: sprintf($D, $F, ..., $S, ...)
+    from: $S
+    to: $D
+  - pattern: std::sprintf($D, $F, ..., $S, ...)
+    from: $S
+    to: $D
+  - pattern: strcpy($D, $S)
+    from: $S
+    to: $D
+  - pattern: std::strcpy($D, $S)
+    from: $S
+    to: $D
+  - pattern: strncpy($D, $S, ...)
+    from: $S
+    to: $D
+  - pattern: std::strncpy($D, $S, ...)
+    from: $S
+    to: $D
+  - pattern: strcat($D, $S)
+    from: $S
+    to: $D
+  - pattern: std::strcat($D, $S)
+    from: $S
+    to: $D
+  - pattern: strncat($D, $S, ...)
+    from: $S
+    to: $D
+  - pattern: std::strncat($D, $S, ...)
+    from: $S
+    to: $D
+  - pattern: memcpy($D, $S, ...)
+    from: $S
+    to: $D
+  - pattern: std::memcpy($D, $S, ...)
+    from: $S
+    to: $D
+  - pattern: $D.append($S)
+    from: $S
+    to: $D
+  - pattern: $D += $S
+    from: $S
+    to: $D
+- id: c-taint-buffer-overflow
+  mode: taint
+  message: Untrusted input is copied into a buffer without a length bound. Use a bounded copy (snprintf,
+    strncpy with explicit termination) or std::string.
+  severity: ERROR
+  languages:
+  - c
+  - cpp
+  options:
+    interfile: true
+    taint_intrafile: true
+  metadata:
+    category: security
+    subcategory:
+    - vuln
+    cwe:
+    - 'CWE-120: Buffer Copy without Checking Size of Input'
+    cert:
+    - STR31-C
+    confidence: MEDIUM
+  pattern-sources:
+  - pattern: argv[$I]
+  - pattern: getenv(...)
+  - pattern: std::getenv(...)
+  - pattern: std::getenv(...)
+  - pattern: secure_getenv(...)
+  - by-side-effect: true
+    patterns:
+    - pattern-either:
+      - pattern: fgets($BUF, ...)
+      - pattern: std::fgets($BUF, ...)
+      - pattern: gets($BUF)
+      - pattern: read($FD, $BUF, ...)
+      - pattern: recv($FD, $BUF, ...)
+      - pattern: recvfrom($FD, $BUF, ...)
+      - pattern: fread($BUF, ...)
+      - pattern: std::fread($BUF, ...)
+      - pattern: scanf($FMT, ..., $BUF, ...)
+      - pattern: std::scanf($FMT, ..., $BUF, ...)
+      - pattern: fscanf($F, $FMT, ..., $BUF, ...)
+      - pattern: std::fscanf($F, $FMT, ..., $BUF, ...)
+      - pattern: std::getline($IN, $BUF, ...)
+      - pattern: std::cin >> $BUF
+    - focus-metavariable: $BUF
+  pattern-sinks:
+  - patterns:
+    - pattern-either:
+      - pattern-inside: strcpy($D, $SRC)
+      - pattern-inside: std::strcpy($D, $SRC)
+      - pattern-inside: strcat($D, $SRC)
+      - pattern-inside: std::strcat($D, $SRC)
+      - pattern-inside: sprintf($D, $F, ..., $SRC, ...)
+      - pattern-inside: std::sprintf($D, $F, ..., $SRC, ...)
+      - pattern-inside: memcpy($D, $S, $SRC)
+      - pattern-inside: std::memcpy($D, $S, $SRC)
+    - pattern: $SRC
+  pattern-propagators:
+  - pattern: snprintf($D, $N, $F, ..., $S, ...)
+    from: $S
+    to: $D
+  - pattern: std::snprintf($D, $N, $F, ..., $S, ...)
+    from: $S
+    to: $D
+  - pattern: sprintf($D, $F, ..., $S, ...)
+    from: $S
+    to: $D
+  - pattern: std::sprintf($D, $F, ..., $S, ...)
+    from: $S
+    to: $D
+  - pattern: strcpy($D, $S)
+    from: $S
+    to: $D
+  - pattern: std::strcpy($D, $S)
+    from: $S
+    to: $D
+  - pattern: strncpy($D, $S, ...)
+    from: $S
+    to: $D
+  - pattern: std::strncpy($D, $S, ...)
+    from: $S
+    to: $D
+  - pattern: strcat($D, $S)
+    from: $S
+    to: $D
+  - pattern: std::strcat($D, $S)
+    from: $S
+    to: $D
+  - pattern: strncat($D, $S, ...)
+    from: $S
+    to: $D
+  - pattern: std::strncat($D, $S, ...)
+    from: $S
+    to: $D
+  - pattern: memcpy($D, $S, ...)
+    from: $S
+    to: $D
+  - pattern: std::memcpy($D, $S, ...)
+    from: $S
+    to: $D
+  - pattern: $D.append($S)
+    from: $S
+    to: $D
+  - pattern: $D += $S
+    from: $S
+    to: $D
+- id: c-taint-path-traversal
+  mode: taint
+  message: Untrusted input is used as a file path. Canonicalize it (realpath) and verify it stays inside
+    an allowed directory.
+  severity: WARNING
+  languages:
+  - c
+  - cpp
+  options:
+    interfile: true
+    taint_intrafile: true
+  metadata:
+    category: security
+    subcategory:
+    - vuln
+    cwe:
+    - 'CWE-22: Path Traversal'
+    cert:
+    - FIO02-C
+    confidence: LOW
+  pattern-sources:
+  - pattern: argv[$I]
+  - pattern: getenv(...)
+  - pattern: std::getenv(...)
+  - pattern: std::getenv(...)
+  - pattern: secure_getenv(...)
+  - by-side-effect: true
+    patterns:
+    - pattern-either:
+      - pattern: fgets($BUF, ...)
+      - pattern: std::fgets($BUF, ...)
+      - pattern: gets($BUF)
+      - pattern: read($FD, $BUF, ...)
+      - pattern: recv($FD, $BUF, ...)
+      - pattern: recvfrom($FD, $BUF, ...)
+      - pattern: fread($BUF, ...)
+      - pattern: std::fread($BUF, ...)
+      - pattern: scanf($FMT, ..., $BUF, ...)
+      - pattern: std::scanf($FMT, ..., $BUF, ...)
+      - pattern: fscanf($F, $FMT, ..., $BUF, ...)
+      - pattern: std::fscanf($F, $FMT, ..., $BUF, ...)
+      - pattern: std::getline($IN, $BUF, ...)
+      - pattern: std::cin >> $BUF
+    - focus-metavariable: $BUF
+  pattern-sanitizers:
+  - pattern: realpath(...)
+  pattern-sinks:
+  - patterns:
+    - pattern-either:
+      - pattern-inside: fopen($P, ...)
+      - pattern-inside: std::fopen($P, ...)
+      - pattern-inside: open($P, ...)
+      - pattern-inside: unlink($P)
+      - pattern-inside: remove($P)
+      - pattern-inside: std::remove($P)
+    - pattern: $P
+  pattern-propagators:
+  - pattern: snprintf($D, $N, $F, ..., $S, ...)
+    from: $S
+    to: $D
+  - pattern: std::snprintf($D, $N, $F, ..., $S, ...)
+    from: $S
+    to: $D
+  - pattern: sprintf($D, $F, ..., $S, ...)
+    from: $S
+    to: $D
+  - pattern: std::sprintf($D, $F, ..., $S, ...)
+    from: $S
+    to: $D
+  - pattern: strcpy($D, $S)
+    from: $S
+    to: $D
+  - pattern: std::strcpy($D, $S)
+    from: $S
+    to: $D
+  - pattern: strncpy($D, $S, ...)
+    from: $S
+    to: $D
+  - pattern: std::strncpy($D, $S, ...)
+    from: $S
+    to: $D
+  - pattern: strcat($D, $S)
+    from: $S
+    to: $D
+  - pattern: std::strcat($D, $S)
+    from: $S
+    to: $D
+  - pattern: strncat($D, $S, ...)
+    from: $S
+    to: $D
+  - pattern: std::strncat($D, $S, ...)
+    from: $S
+    to: $D
+  - pattern: memcpy($D, $S, ...)
+    from: $S
+    to: $D
+  - pattern: std::memcpy($D, $S, ...)
+    from: $S
+    to: $D
+  - pattern: $D.append($S)
+    from: $S
+    to: $D
+  - pattern: $D += $S
+    from: $S
+    to: $D

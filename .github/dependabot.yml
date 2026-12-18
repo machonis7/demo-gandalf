@@ -1,0 +1,18 @@
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      actions:
+        patterns: ["*"]
+  - package-ecosystem: docker
+    directory: /.scanner
+    schedule:
+      interval: weekly
+    # Security rebuilds of 24.04 (digest updates) only. Moving to a new Ubuntu release changes the
+    # LLVM/libstdc++ versions and must be done deliberately together with the FP benchmark.
+    ignore:
+      - dependency-name: ubuntu
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]

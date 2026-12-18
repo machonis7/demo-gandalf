@@ -1,0 +1,197 @@
+import contextlib
+import datetime
+import importlib.util
+import io
+import json
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+SCANNER = Path(__file__).resolve().parents[1] / ".scanner"
+sys.path.insert(0, str(SCANNER))
+import policy  # noqa: E402
+import to_sarif  # noqa: E402
+
+HAS_YAML = importlib.util.find_spec("yaml") is not None
+
+
+def result(uri, line, rule="r", level="error", text="message"):
+    return {"ruleId": rule, "level": level, "message": {"text": text}, "locations": [to_sarif.make_location(uri, line)]}
+
+
+class PolicyTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.ws = Path(tmp.name).resolve()
+        self.reports = self.ws / "reports"
+        self.reports.mkdir()
+        self.listing = self.reports / "not-analyzed.tsv"
+        self.listing.write_text("")
+        (self.ws / "a.cpp").write_text("int a;\nfoo();\nint b;\n\nint a;\nfoo();\nint b;\nbar();\n")
+
+    def write(self, tool, results):
+        to_sarif.write_sarif(self.reports / f"{tool}.sarif", to_sarif.build_sarif(tool, "", {}, results))
+
+    def run_policy(self, command, *extra):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            rc = policy.main([command, "--report-dir", str(self.reports), "--workspace", str(self.ws),
+                              "--not-analyzed", str(self.listing), *extra])
+        return rc, out.getvalue()
+
+    def findings(self, tool):
+        return list(policy.load_findings(to_sarif.read_sarif(self.reports / f"{tool}.sarif"), tool))
+
+    def suppress(self, entries, *extra):
+        config = self.ws / ".gandalf.yml"
+        config.write_text(json.dumps({"version": 1, "suppressions": entries}))  # JSON is valid YAML
+        return self.run_policy("suppress", "--config", str(config), *extra)
+
+    def entry(self, finding, **extra):
+        return {"rule": finding.rule, "path": finding.location[0], "fingerprint": finding.fingerprint,
+                "reason": "checked: cannot happen here", **extra}
+
+    def test_fingerprint_survives_moved_code_but_not_changed_code(self):
+        self.write("cppcheck", [result("a.cpp", 8)])
+        self.run_policy("suppress", "--config", "missing")
+        before = self.findings("cppcheck")[0].fingerprint
+        source = (self.ws / "a.cpp").read_text()
+        (self.ws / "a.cpp").write_text("// new first line\n" + source)
+        self.write("cppcheck", [result("a.cpp", 9)])
+        self.run_policy("suppress", "--config", "missing")
+        self.assertEqual(self.findings("cppcheck")[0].fingerprint, before)
+        (self.ws / "a.cpp").write_text("// new first line\n" + source.replace("bar()", "bar(1)"))
+        self.write("cppcheck", [result("a.cpp", 9)])
+        self.run_policy("suppress", "--config", "missing")
+        self.assertNotEqual(self.findings("cppcheck")[0].fingerprint, before)
+
+    @unittest.skipUnless(HAS_YAML, "PyYAML not installed")
+    def test_entry_accepts_one_of_two_identical_findings(self):
+        self.write("cppcheck", [result("a.cpp", 2), result("a.cpp", 6)])
+        self.run_policy("suppress", "--config", "missing")
+        first, second = self.findings("cppcheck")
+        self.assertEqual(second.fingerprint, first.fingerprint + ":2")
+        self.assertEqual(self.suppress([self.entry(first)])[0], 0)
+        self.assertEqual([bool(f.suppression) for f in self.findings("cppcheck")], [True, False])
+        self.assertEqual(self.run_policy("gate")[0], 1)
+        self.assertEqual(self.suppress([self.entry(first), self.entry(second)])[0], 0)
+        rc, summary = self.run_policy("gate")
+        self.assertEqual(rc, 0)
+        self.assertIn("2 suppressed", summary)
+
+    @unittest.skipUnless(HAS_YAML, "PyYAML not installed")
+    def test_summary_entry_is_rejected_until_a_reason_is_written(self):
+        self.write("cppcheck", [result("a.cpp", 8)])
+        self.run_policy("suppress", "--config", "missing")
+        _, summary = self.run_policy("gate")
+        snippet = summary.split("```yaml\n")[1].split("```")[0]
+        config = self.ws / ".gandalf.yml"
+        config.write_text(snippet)
+        self.assertEqual(self.run_policy("suppress", "--config", str(config))[0], policy.EXIT_CONFIG)
+        config.write_text(snippet.replace("<why this is not a defect>", "bar() never returns null"))
+        self.assertEqual(self.run_policy("suppress", "--config", str(config))[0], 0)
+        self.assertEqual(self.run_policy("gate")[0], 0)
+
+    @unittest.skipUnless(HAS_YAML, "PyYAML not installed")
+    def test_invalid_config_lists_every_problem(self):
+        config = self.ws / ".gandalf.yml"
+        config.write_text("exclude: [src]\nsuppressions:\n  - {rule: gitleaks/key, path: k, fingerprint: x, "
+                          "reason: test key only, expires: soon}\n  - {rule: cppcheck/r, path: a.cpp}\n")
+        rc, out = self.run_policy("suppress", "--config", str(config))
+        self.assertEqual(rc, policy.EXIT_CONFIG)
+        for text in ("central", "version: 1", "secrets cannot", "YYYY-MM-DD", "'fingerprint' is required", "'reason'"):
+            self.assertIn(text, out)
+
+    def test_suppression_status(self):
+        today = datetime.date(2026, 12, 18)
+        run = {"tool": {"driver": {}}}
+        found = policy.Finding("cppcheck", run, result("a.cpp", 1))
+        found.result["partialFingerprints"] = {policy.FINGERPRINT_KEY: "f1"}
+        base = {"rule": "cppcheck/r", "reason": "long enough reason"}
+        entries = [{**base, "path": "a.cpp", "fingerprint": "f1", "expires": "2026-12-01"},
+                   {**base, "path": "a.cpp", "fingerprint": "f2"},
+                   {**base, "path": "broken.cpp", "fingerprint": "f3"}]
+        skipped = {("cppcheck", "broken.cpp")}
+        full = policy.apply_suppressions([found], entries, today, skipped, True)
+        self.assertEqual([e["status"] for e in full], ["expired", "stale", "unverified"])
+        self.assertFalse(found.suppression)
+        pull = policy.apply_suppressions([found], entries, today, skipped, False)
+        self.assertEqual([e["status"] for e in pull], ["expired", "unverified", "unverified"])
+
+    def test_shadow_mode_blocks_enforced_rules_only(self):
+        self.write("clang-tidy", [result("a.cpp", 2, "core.NullDereference")])
+        shadow = ("--mode", "shadow", "--enforced-rules", "^gitleaks/ ^ruff/(F632|F821)$")
+        rc, summary = self.run_policy("gate", *shadow)
+        self.assertEqual(rc, 0)
+        self.assertIn("1 would block (shadow mode)", summary)
+        self.assertEqual(json.loads((self.reports / "result.json").read_text())["would_block"],
+                         ["clang-tidy/core.NullDereference"])
+        self.assertEqual(self.run_policy("gate")[0], 1)
+        self.write("gitleaks", [result("key.pem", 1, "private-key")])
+        self.assertEqual(self.run_policy("gate", *shadow)[0], 1)
+
+    def test_full_scan_groups_existing_findings(self):
+        self.write("cppcheck", [result("a.cpp", n, "leak") for n in (1, 2, 3)] + [result("b.cpp", 1, "free")])
+        self.write("gitleaks", [result("key.pem", 1, "private-key")])
+        rc, summary = self.run_policy("gate", "--mode", "report", "--scope", "full", "--enforced-rules", "^gitleaks/")
+        self.assertEqual(rc, 0)
+        self.assertIn("| cppcheck/leak | 3 | 1 | `a.cpp:1` |", summary)
+        self.assertNotIn("```yaml", summary)
+
+    def test_advisory_tools_and_lower_levels_do_not_block(self):
+        self.write("jscpd", [result("a.cpp", 1)])
+        self.write("ruff", [result("a.py", 1, "B019", "warning"), result("a.py", 2, "E501", "note")])
+        self.assertEqual(self.run_policy("gate", "--advisory", "jscpd")[0], 0)
+
+    def test_health_blames_the_changed_header(self):
+        logs = self.reports / "not-analyzed-logs"
+        logs.mkdir()
+        (logs / "src_user.cpp.txt").write_text(
+            f"{self.ws}/inc/a.h:3:1: error: unknown type name 'x' [clang-diagnostic-error]\n")
+        (logs / "src_old.cpp.txt").write_text(
+            f"{self.ws}/inc/a.h:3:1: error: finding [bugprone-x,-warnings-as-errors]\n"
+            f"{self.ws}/inc/legacy.h:9:1: error: ambiguous [clang-diagnostic-error]\n")
+        entries = [("clang-tidy", "src/user.cpp", "compiler errors"), ("clang-tidy", "src/old.cpp", "compiler errors"),
+                   ("clang-tidy", "src/changed.cpp", "timeout after 600s"), ("cppcheck", "src/changed.cpp", "timeout")]
+        changes = {"inc/a.h": {3}, "src/changed.cpp": {1}}
+        self.assertEqual(policy.health_problems(entries, changes, logs, self.ws, 50), [
+            ("src/changed.cpp", "timeout after 600s"), ("src/user.cpp", "does not compile since inc/a.h changed")])
+        self.assertEqual(policy.health_problems(entries, None, logs, self.ws, 50), [])
+        self.assertEqual(len(policy.health_problems(entries, None, logs, self.ws, 3)), 1)  # nothing analyzed at all
+
+    def test_gate_reports_health_separately(self):
+        self.write("clang-tidy", [])
+        self.listing.write_text("clang-tidy\ta.cpp\tcompiler errors\nclang-tidy\tb.cpp\tcrashed (exit 134)\n"
+                                "compile-db\tt.cpp\tnot built\n")
+        (self.reports / "health.tsv").write_text("a.cpp\tcompiler errors\n")
+        rc, summary = self.run_policy("gate", "--cpp-files", "10")
+        self.assertEqual(rc, policy.EXIT_ANALYSIS)
+        self.assertIn("clang-tidy 2 of 10 C/C++ files (20 %)", summary)
+        self.assertIn("1 of 10 C/C++ files are not part of this build and were not analyzed: `t.cpp`.", summary)
+        self.assertIn("| Quality gate | ✅ PASSED", summary)
+        self.assertEqual(self.run_policy("gate", "--health", "warn")[0], 0)
+        self.write("clang-tidy", [result("a.cpp", 2)])
+        self.assertEqual(self.run_policy("gate")[0], policy.EXIT_QUALITY)
+
+    def test_annotations_are_escaped_and_limited(self):
+        self.write("cppcheck", [result("a,b.cpp", 2, text="100% bad\nreally")] * 12 + [result("a.cpp", 1, level="note")])
+        _, out = self.run_policy("annotate")
+        self.assertEqual(len(out.splitlines()), 10)
+        self.assertEqual(out.splitlines()[0], "::error file=a%2Cb.cpp,line=2,title=cppcheck/r::100%25 bad really")
+
+    def test_html_escapes_code_and_hides_secrets(self):
+        (self.ws / "a.cpp").write_text("x </script><script>alert(1)</script>\n")
+        (self.ws / "key.pem").write_text("SECRET-LINE\n")
+        self.write("cppcheck", [result("a.cpp", 1)])
+        self.write("gitleaks", [result("key.pem", 1)])
+        self.assertEqual(self.run_policy("html")[0], 0)
+        page = (self.reports / "report.html").read_text()
+        self.assertNotIn("<script>alert(1)", page)
+        self.assertNotIn("SECRET-LINE", page)
+        self.assertEqual(page.count("</script>"), 2)
+
+
+if __name__ == "__main__":
+    unittest.main()

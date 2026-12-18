@@ -1,0 +1,44 @@
+# This computer as a Gandalf builder.
+#
+#   RUNNER_TOKEN=<token> docker compose -f runner/docker-compose.yml up -d --build   # first start
+#   docker compose -f runner/docker-compose.yml up -d                                # later
+#   docker compose -f runner/docker-compose.yml down                                 # stop
+#
+# Jobs get their own Docker daemon. The Docker socket of the computer is NOT mounted: with it, a job could
+# mount any directory of the computer. `docker` is privileged: use it with trusted private repositories only.
+name: gandalf-builder
+services:
+  docker:
+    image: docker:29-dind
+    privileged: true
+    restart: unless-stopped
+    command: [dockerd, --host=unix:///run/builder/docker.sock, --group=1001]
+    volumes:
+      - docker-data:/var/lib/docker
+      - docker-socket:/run/builder
+      - work:/work  # same path as in the runner: jobs bind-mount their checkout
+    healthcheck:
+      test: [CMD, docker, --host=unix:///run/builder/docker.sock, info]
+      interval: 5s
+      retries: 20
+  runner:
+    build: .
+    restart: unless-stopped
+    depends_on:
+      docker:
+        condition: service_healthy
+    environment:
+      REPO_URL: ${REPO_URL:-https://github.com/machonis7/demo-gandalf-assimp}
+      RUNNER_TOKEN: ${RUNNER_TOKEN:-}
+      RUNNER_NAME: ${RUNNER_NAME:-gandalf-builder}
+      DOCKER_HOST: unix:///run/builder/docker.sock
+      GANDALF_WORKSPACE: /work/gandalf
+    volumes:
+      - docker-socket:/run/builder
+      - work:/work
+      - state:/state
+volumes:
+  docker-data:
+  docker-socket:
+  work:
+  state:

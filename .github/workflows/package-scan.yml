@@ -1,0 +1,135 @@
+# Builds a Debian package in its build environment and scans it (cli/gandalf), on a self-hosted builder.
+#
+# Caller in the product repository: templates/gandalf-package.yml
+#
+#   pull request  changes only: annotations, one comment that is updated, job summary, reports as artifact
+#   push to main  whole package: report of the existing debt, findings never fail it
+#
+# Nothing here needs GitHub Code Security: it works the same in private repositories.
+name: Gandalf package scan
+
+on:
+  workflow_call:
+    inputs:
+      mode:
+        description: "Pull requests. shadow: only secrets and certain bugs block; enforce: every error-level finding"
+        type: string
+        default: shadow
+      image:
+        description: Scanner image
+        type: string
+        default: ghcr.io/machonis7/demo-gandalf:latest
+      gandalf-ref:
+        description: Branch, tag or commit of demo-gandalf providing the CLI and the build environment
+        type: string
+        default: main
+      runner-labels:
+        description: JSON list of runner labels
+        type: string
+        default: '["self-hosted", "gandalf"]'
+      jobs:
+        description: "Parallel jobs (0: CPUs of the builder)"
+        type: number
+        default: 0
+      timeout-minutes:
+        type: number
+        default: 240
+
+jobs:
+  scan:
+    name: Gandalf
+    # Code from forks never runs on the self-hosted builder.
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ${{ fromJSON(inputs.runner-labels) }}
+    timeout-minutes: ${{ inputs.timeout-minutes }}
+    permissions:
+      contents: read
+      pull-requests: write
+    concurrency:
+      group: gandalf-${{ github.event.pull_request.number || github.ref }}
+      cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Checkout package
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: package
+          fetch-depth: 0
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false  # the build must not see the token
+
+      - name: Checkout Gandalf
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: machonis7/demo-gandalf
+          ref: ${{ inputs.gandalf-ref }}
+          path: gandalf
+          persist-credentials: false
+
+      - name: Build and scan
+        id: scan
+        env:
+          IMAGE: ${{ inputs.image }}
+          MODE: ${{ inputs.mode }}
+          JOBS: ${{ inputs.jobs }}
+          BASE: ${{ github.base_ref }}
+        run: |
+          export GANDALF_WORKSPACE="${GANDALF_WORKSPACE:-${HOME}/.cache/gandalf}"
+          name="$(head -n 1 package/debian/changelog | cut -d ' ' -f 1)"
+          echo "reports=${GANDALF_WORKSPACE}/GANDALF/${name}/$(git -C package rev-parse --short HEAD)" >> "${GITHUB_OUTPUT}"
+          docker pull --quiet "${IMAGE}"
+          scope=(--full)
+          [[ -n "${BASE}" ]] && scope=(--diff "origin/${BASE}" --mode "${MODE}")
+          set +e
+          gandalf/cli/gandalf run package "${scope[@]}" --image "${IMAGE}" --jobs "${JOBS}"
+          echo "exit-code=$?" >> "${GITHUB_OUTPUT}"
+
+      - name: Upload reports
+        id: upload
+        if: always() && steps.scan.outputs.reports != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: gandalf-${{ github.event.pull_request.head.sha || github.sha }}
+          path: ${{ steps.scan.outputs.reports }}
+          if-no-files-found: warn
+
+      - name: Job summary and pull request comment
+        if: always() && steps.scan.outputs.reports != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPORTS: ${{ steps.scan.outputs.reports }}
+          REPORT_URL: ${{ steps.upload.outputs.artifact-url }}
+          NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          [[ -s "${REPORTS}/summary.md" ]] || exit 0
+          {
+            echo "<!-- gandalf-report -->"
+            head -c 60000 "${REPORTS}/summary.md"
+            echo
+            echo "[Full report (report.html, SARIF, logs)](${REPORT_URL}) · commit $(git -C package rev-parse --short HEAD)"
+          } > comment.md
+          cat comment.md >> "${GITHUB_STEP_SUMMARY}"
+          [[ -n "${NUMBER}" ]] || exit 0
+          comments="repos/${GITHUB_REPOSITORY}/issues/${NUMBER}/comments"
+          id="$(gh api --paginate "${comments}" \
+            --jq '.[] | select(.user.type == "Bot" and (.body | startswith("<!-- gandalf-report -->"))) | .id' | head -n 1)"
+          if [[ -n "${id}" ]]; then
+            gh api --method PATCH "repos/${GITHUB_REPOSITORY}/issues/comments/${id}" -F body=@comment.md --silent
+          else
+            gh api --method POST "${comments}" -F body=@comment.md --silent
+          fi
+
+      - name: Result
+        if: always()
+        env:
+          CODE: ${{ steps.scan.outputs.exit-code }}
+        run: |
+          case "${CODE}" in
+            0) echo "Gandalf passed." ;;
+            1) echo "::error::Quality gate failed: see the blocking findings in the summary."; exit 1 ;;
+            2) echo "::error::The build or the analysis failed: see 'Analysis health' in the summary or the build log."; exit 1 ;;
+            3) echo "::error::Invalid configuration (.gandalf.yml or .scanner.env)."; exit 1 ;;
+            *) echo "::error::The scan did not finish (exit code ${CODE:-unknown})."; exit 1 ;;
+          esac

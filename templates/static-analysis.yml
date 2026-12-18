@@ -1,0 +1,25 @@
+# Copy to .github/workflows/static-analysis.yml in the repository to onboard.
+#   - pull requests: only new findings, blocking (required check "static-analysis / Gandalf")
+#   - main + nightly: full scan in report-only mode (technical debt overview, SARIF artifacts)
+name: Static Analysis
+
+on:
+  pull_request:
+    branches: [ main ]
+  push:
+    branches: [ main ]
+  schedule:
+    - cron: "0 3 * * 1-5"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pull-requests: write   # reviewdog review comments
+  checks: write          # reviewdog check annotations
+
+jobs:
+  static-analysis:
+    uses: machonis7/demo-gandalf/.github/workflows/scan.yml@v1
+    with:
+      # Never fail main/nightly runs: they report existing debt, the PR gate prevents new debt.
+      gate-levels: ${{ github.event_name == 'pull_request' && '' || 'none' }}

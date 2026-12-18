@@ -1,0 +1,4 @@
+__pycache__/
+*.py[cod]
+sarif-reports/
+.scanner-build/

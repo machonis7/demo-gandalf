@@ -1,0 +1,17 @@
+#!/bin/sh
+# Runs inside the build environment: builds /workdir/src like the package build does and records every
+# compiler call in /workdir/bw-output/compile_commands.json.
+set -eu
+cd /workdir/src
+export HOME=/tmp/home DEB_BUILD_OPTIONS="parallel=${BUILD_JOBS:-$(nproc)} nocheck nodoc"
+export CCACHE_DIR=/workdir/ccache CCACHE_BASEDIR=/workdir/src PATH="/usr/lib/ccache:${PATH}"
+# CMake looks the compiler up itself and would bypass /usr/lib/ccache.
+export CMAKE_C_COMPILER_LAUNCHER=ccache CMAKE_CXX_COMPILER_LAUNCHER=ccache
+mkdir -p "${HOME}"
+
+# A finished debhelper step is skipped on the next run and would be missing in the compile database.
+debian/rules clean
+rm -f /workdir/bw-output/compile_commands.json
+ccache --zero-stats >/dev/null
+bear --output /workdir/bw-output/compile_commands.json -- debian/rules build-arch
+ccache --show-stats | sed -n '1,4p'

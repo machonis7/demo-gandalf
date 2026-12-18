@@ -1,0 +1,214 @@
+#!/usr/bin/env python3
+"""Build a package in its build environment and scan it with Gandalf.
+
+  gandalf run SRC                    build, prepare and scan the whole package
+  gandalf run SRC --diff origin/main report only what changed against a branch (pull request)
+  gandalf build|prepare|scan SRC     single steps
+
+The package is built from debian/rules in a Debian container. The scanner then analyzes the sources with the
+compile database, headers and generated files of that build. Reports: <workspace>/GANDALF/<package>/<commit>/.
+
+Exit codes: 0 passed, 1 quality gate failed, 2 analysis or build failed, 3 invalid configuration.
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+from typing import Dict, List, Optional
+
+ROOT = Path(__file__).resolve().parents[1]
+BUILDENV = ROOT / "buildenv"
+DEFAULT_IMAGE = os.environ.get("GANDALF_IMAGE", "ghcr.io/machonis7/demo-gandalf:latest")
+SRC_PREFIX = "/workdir/src"  # where the build environment sees the sources; recorded in compile_commands.json
+CPP_SUFFIXES = (".c", ".cc", ".cpp", ".cxx", ".h", ".hh", ".hpp", ".hxx", ".inl")
+EXIT_ANALYSIS, EXIT_CONFIG = 2, 3
+
+
+class GandalfError(Exception):
+    def __init__(self, message: str, code: int = EXIT_ANALYSIS) -> None:
+        super().__init__(message)
+        self.code = code
+
+
+def log(text: str) -> None:
+    print(f"##### {text}", file=sys.stderr, flush=True)
+
+
+def git(src: Path, *args: str) -> str:
+    res = subprocess.run(["git", "-C", str(src), *args], capture_output=True, text=True, check=False)
+    if res.returncode != 0:
+        raise GandalfError(f"git {' '.join(args)}: {res.stderr.strip()}", EXIT_CONFIG)
+    return res.stdout.strip()
+
+
+class Package:
+    def __init__(self, args: argparse.Namespace) -> None:
+        self.args = args
+        self.src = Path(args.src).resolve()
+        changelog = self.src / "debian" / "changelog"
+        if not changelog.is_file() or not (self.src / ".git").exists():
+            raise GandalfError(f"{self.src} is not a git checkout of a Debian package (debian/changelog)", EXIT_CONFIG)
+        self.name = changelog.read_text(encoding="utf-8").split(maxsplit=1)[0]
+        workspace = args.workspace or os.environ.get("GANDALF_WORKSPACE") or Path.home() / ".cache" / "gandalf"
+        self.workspace = Path(workspace).expanduser().resolve()
+        self.bw_dir = self.workspace / "package-repo" / self.name
+        self.staging = self.bw_dir / "_gandalf_staging"
+        self.output = self.workspace / "GANDALF" / self.name / git(self.src, "rev-parse", "--short", "HEAD")
+        self.ccache = self.workspace / "ccache"
+        self.timings: Dict[str, int] = {}
+
+    # ------------------------------------------------------------------ steps
+    def buildenv_image(self) -> str:
+        """Build the build environment; its tag changes with debian/control and the buildenv files."""
+        control = self.src / "debian" / "control"
+        files = [control, *sorted(p for p in BUILDENV.iterdir() if p.is_file())]
+        digest = hashlib.sha256(b"\0".join(p.read_bytes() for p in files)).hexdigest()[:12]
+        tag = f"gandalf-buildenv-{self.name}:{digest}"
+        if subprocess.run(["docker", "image", "inspect", tag], capture_output=True, check=False).returncode == 0:
+            return tag
+        log(f"Building the build environment {tag}")
+        with tempfile.TemporaryDirectory() as tmp:
+            for path in files:
+                shutil.copy(path, tmp)
+            self.docker("build", "--tag", tag, tmp)
+        return tag
+
+    def build(self) -> None:
+        image = self.buildenv_image()
+        log(f"Building {self.name}")
+        for path in (self.bw_dir, self.ccache):
+            path.mkdir(parents=True, exist_ok=True)
+        self.in_buildenv(image, "gandalf-build")
+        database = self.bw_dir / "compile_commands.json"
+        if not database.is_file() or not json.loads(database.read_text(encoding="utf-8")):
+            raise GandalfError("the build did not compile anything: compile_commands.json is empty")
+
+    def prepare(self) -> None:
+        log("Snapshotting headers and generated sources")
+        self.in_buildenv(self.buildenv_image(), "gandalf-prepare")
+
+    def scan(self) -> int:
+        self.output.mkdir(parents=True, exist_ok=True)
+        log(f"Scanning {self.name} ({'changes against ' + self.args.diff if self.args.diff else 'full'})")
+        log(f"Reports: {self.output}")
+        rc = self.docker(*self.scan_args(), check=False)
+        if rc >= 125:
+            raise GandalfError(f"the scanner container failed (exit {rc})")
+        return rc
+
+    def scan_args(self) -> List[str]:
+        args = self.args
+        env = {
+            "GITHUB_WORKSPACE": "/workspace", "SCANNER_OUTPUT_DIR": "/scan-output",
+            "SCAN_SCOPE": "lines" if args.diff else "full",
+            "GATE_MODE": args.mode or ("shadow" if args.diff else "report"), "HEALTH_GATE": args.health, "POLICY_LOCKED": "true",
+            "CLANG_TIDY_FILE_TIMEOUT": args.tidy_timeout, "CPPCHECK_FILE_TIMEOUT": args.cppcheck_timeout,
+            "CLANG_TIDY_MAX_MEM_MB": args.tidy_max_mem_mb,
+        }
+        if args.diff:
+            env["BASE_REF"] = args.diff[len("origin/"):] if args.diff.startswith("origin/") else args.diff
+        if args.jobs:
+            env["SCANNER_JOBS"] = args.jobs
+        if os.environ.get("GITHUB_ACTIONS") == "true":
+            env["GITHUB_ACTIONS"] = "true"
+        volumes = [f"{self.src}:/workspace:ro", f"{self.output}:/scan-output"]
+        if self.cpp_in_scope():
+            if not (self.bw_dir / "compile_commands.json").is_file():
+                raise GandalfError("no compile_commands.json: run 'gandalf build' first")
+            volumes.append(f"{self.bw_dir}:/bw-output:ro")
+            env.update(COMPILE_COMMANDS_DIR="/bw-output", CDB_SRC_PREFIX=SRC_PREFIX)
+            for folder, mount, key in (("usr-include", "/sysroot/usr/include", "SYSROOT_INCLUDE_DIR"),
+                                       ("gen-src", "/gen-src", "GENERATED_SRC_DIR")):
+                path = self.staging / folder
+                if path.is_dir() and any(path.iterdir()):
+                    volumes.append(f"{path}:{mount}:ro")
+                    env[key] = mount
+        command = ["run", "--rm", "--user", f"{os.getuid()}:{os.getgid()}", "--workdir", "/workspace"]
+        for volume in volumes:
+            command += ["--volume", volume]
+        for key, value in env.items():
+            command += ["--env", f"{key}={value}"]
+        return [*command, args.image]
+
+    def run(self) -> int:
+        if self.cpp_in_scope():
+            self.timed("build", self.build)
+            self.timed("prepare", self.prepare)
+        else:
+            log(f"No C/C++ file {'changed' if self.args.diff else 'in the package'}: the build is skipped")
+        rc = self.timed("scan", self.scan)
+        (self.output / "timings.json").write_text(json.dumps(self.timings) + "\n", encoding="utf-8")
+        log("Done: " + ", ".join(f"{step} {seconds} s" for step, seconds in self.timings.items()) + f", exit {rc}")
+        return rc
+
+    # ---------------------------------------------------------------- helpers
+    def cpp_in_scope(self) -> bool:
+        """Only C/C++ needs the build: skipped for other packages and for pull requests without C/C++ changes."""
+        if self.args.diff:
+            names = git(self.src, "diff", "--name-only", "--diff-filter=ACMR", f"{self.args.diff}...HEAD").splitlines()
+        else:
+            names = git(self.src, "ls-files").splitlines()
+        return any(name.endswith(CPP_SUFFIXES) for name in names)
+
+    def timed(self, step: str, func):
+        start = time.monotonic()
+        try:
+            return func()
+        finally:
+            self.timings[step] = round(time.monotonic() - start)
+
+    def in_buildenv(self, image: str, script: str) -> None:
+        self.docker("run", "--rm", "--user", f"{os.getuid()}:{os.getgid()}",
+                    "--volume", f"{self.src}:{SRC_PREFIX}", "--volume", f"{self.bw_dir}:/workdir/bw-output",
+                    "--volume", f"{self.ccache}:/workdir/ccache",
+                    *(["--env", f"BUILD_JOBS={self.args.jobs}"] if self.args.jobs else []), image, script)
+
+    def docker(self, *command: str, check: bool = True) -> int:
+        rc = subprocess.run(["docker", *command], check=False).returncode
+        if check and rc != 0:
+            raise GandalfError(f"docker {command[0]} failed (exit {rc})")
+        return rc
+
+
+def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("command", choices=["run", "build", "prepare", "scan"])
+    parser.add_argument("src", nargs="?", default=".", help="package checkout (default: current directory)")
+    scope = parser.add_mutually_exclusive_group()
+    scope.add_argument("--diff", metavar="REF", help="report only changes against this branch")
+    scope.add_argument("--full", action="store_true", help="scan the whole package (default)")
+    parser.add_argument("--mode", choices=["enforce", "shadow", "report"],
+                        help="enforce: every error-level finding blocks; shadow (default with --diff): only secrets "
+                             "and certain bugs block; report (default for a full scan): nothing blocks")
+    parser.add_argument("--health", choices=["enforce", "warn"], default="enforce",
+                        help="fail when changed code could not be analyzed (default: enforce)")
+    parser.add_argument("--image", default=DEFAULT_IMAGE, help="scanner image (default: %(default)s)")
+    parser.add_argument("--workspace", help="build output, cache and reports (default: ~/.cache/gandalf)")
+    parser.add_argument("--jobs", type=int, default=0, help="parallel jobs (default: CPUs, limited by memory)")
+    parser.add_argument("--tidy-timeout", type=int, default=600, help="seconds per file (default: %(default)s)")
+    parser.add_argument("--cppcheck-timeout", type=int, default=300, help="seconds per file (default: %(default)s)")
+    parser.add_argument("--tidy-max-mem-mb", type=int, default=0, help="memory per clang-tidy process; 0: no limit")
+    return parser.parse_args(argv)
+
+
+def main() -> int:
+    args = parse_args()
+    try:
+        package = Package(args)
+        return getattr(package, args.command)() or 0
+    except GandalfError as exc:
+        print(f"E: {exc}", file=sys.stderr)
+        return exc.code
+
+
+if __name__ == "__main__":
+    sys.exit(main())

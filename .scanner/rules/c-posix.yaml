@@ -1,0 +1,179 @@
+rules:
+- id: c-readlink-no-room-for-terminator
+  message: readlink() may fill the whole buffer, so writing the terminator at the returned length writes one byte
+    past the end. Pass sizeof(buffer) - 1 as the size, or check that the result is smaller than the buffer.
+  severity: ERROR
+  languages:
+  - c
+  - cpp
+  metadata:
+    category: security
+    subcategory:
+    - vuln
+    cwe:
+    - 'CWE-193: Off-by-one Error'
+    cert:
+    - POS30-C
+    confidence: HIGH
+  patterns:
+  - pattern-either:
+    - pattern-inside: |
+        $N = readlink($PATH, $BUF, sizeof($BUF));
+        ...
+    - pattern-inside: |
+        $T $N = readlink($PATH, $BUF, sizeof($BUF));
+        ...
+    - pattern-inside: |
+        if (<... $N = readlink($PATH, $BUF, sizeof($BUF)) ...>) $THEN;
+        ...
+    - pattern-inside: |
+        if (<... $N = readlink($PATH, $BUF, sizeof($BUF)) ...>) $THEN; else $ELSE;
+    - pattern-inside: |
+        char $BUF[$SIZE];
+        ...
+        $T $N = readlink($PATH, $BUF, $SIZE);
+        ...
+    - pattern-inside: |
+        char $BUF[$SIZE];
+        ...
+        $N = readlink($PATH, $BUF, $SIZE);
+        ...
+    - pattern-inside: |
+        char $BUF[$SIZE];
+        ...
+        if (<... $N = readlink($PATH, $BUF, $SIZE) ...>) $THEN;
+        ...
+  - pattern-not-inside: |
+      if (<... $N >= sizeof($BUF) ...>) $STOP;
+      ...
+  - pattern-not-inside: |
+      if (<... $N >= ($CT)sizeof($BUF) ...>) $STOP;
+      ...
+  - pattern-not-inside: |
+      if (<... ($CT)$N >= sizeof($BUF) ...>) $STOP;
+      ...
+  - pattern-not-inside: |
+      if (<... $N == sizeof($BUF) ...>) $STOP;
+      ...
+  - pattern-not-inside: |
+      if (<... $N == ($CT)sizeof($BUF) ...>) $STOP;
+      ...
+  - pattern-not-inside: |
+      if (<... ($CT)$N == sizeof($BUF) ...>) $STOP;
+      ...
+  - pattern-not-inside: |
+      if (<... $N < sizeof($BUF) ...>) $OK;
+  - pattern-not-inside: |
+      if (<... $N < ($CT)sizeof($BUF) ...>) $OK;
+  - pattern-not-inside: |
+      if (<... ($CT)$N < sizeof($BUF) ...>) $OK;
+  - pattern: $BUF[$N] = $VALUE;
+
+- id: c-getpw-r-wrong-error-check
+  message: getpwnam_r(), getpwuid_r(), getgrnam_r() and getgrgid_r() return 0 or a positive error number, never a
+    negative value, so this check never detects a failure. Check for a non-zero return value and also check that the
+    result pointer is not NULL (entry not found).
+  severity: ERROR
+  languages:
+  - c
+  - cpp
+  metadata:
+    category: correctness
+    cwe:
+    - 'CWE-253: Incorrect Check of Function Return Value'
+    cert:
+    - ERR33-C
+    confidence: HIGH
+  patterns:
+  - pattern-either:
+    - pattern-inside: |
+        $RET = $FUNC(...);
+        ...
+    - pattern-inside: |
+        $T $RET = $FUNC(...);
+        ...
+  - metavariable-regex:
+      metavariable: $FUNC
+      regex: ^(getpwnam_r|getpwuid_r|getgrnam_r|getgrgid_r)$
+  - pattern-either:
+    - pattern: if (<... $RET < 0 ...>) $BODY;
+    - pattern: if (<... $RET <= -1 ...>) $BODY;
+    - pattern: if (<... $RET < 0 ...>) $BODY; else $ELSE;
+  - focus-metavariable: $RET
+
+- id: c-getpw-r-result-unchecked
+  message: The structure filled by getpwnam_r()/getpwuid_r()/getgrnam_r()/getgrgid_r() is used without checking the
+    result pointer for NULL. When the entry does not exist these functions return 0, set the result to NULL and leave
+    the structure uninitialized. Check `ret != 0 || result == NULL` first.
+  severity: ERROR
+  languages:
+  - c
+  - cpp
+  metadata:
+    category: correctness
+    cwe:
+    - 'CWE-457: Use of Uninitialized Variable'
+    - 'CWE-252: Unchecked Return Value'
+    confidence: HIGH
+  patterns:
+  - pattern-either:
+    - pattern-inside: |
+        $FUNC($KEY, &$ENT, $BUF, $LEN, &$RESULT);
+        ...
+    - pattern-inside: |
+        $RET = $FUNC($KEY, &$ENT, $BUF, $LEN, &$RESULT);
+        ...
+    - pattern-inside: |
+        $T $RET = $FUNC($KEY, &$ENT, $BUF, $LEN, &$RESULT);
+        ...
+    - pattern-inside: |
+        if (<... $FUNC($KEY, &$ENT, $BUF, $LEN, &$RESULT) ...>) $THEN;
+        ...
+  - metavariable-regex:
+      metavariable: $FUNC
+      regex: ^(getpwnam_r|getpwuid_r|getgrnam_r|getgrgid_r)$
+  - pattern-not-inside: |
+      if (<... $RESULT == NULL ...>) $S;
+      ...
+  - pattern-not-inside: |
+      if (<... $RESULT == NULL ...>) $S; else $E;
+  - pattern-not-inside: |
+      if (<... NULL == $RESULT ...>) $S;
+      ...
+  - pattern-not-inside: |
+      if (<... NULL == $RESULT ...>) $S; else $E;
+  - pattern-not-inside: |
+      if (<... $RESULT != NULL ...>) $S;
+      ...
+  - pattern-not-inside: |
+      if (<... $RESULT != NULL ...>) $S; else $E;
+  - pattern-not-inside: |
+      if (<... NULL != $RESULT ...>) $S;
+      ...
+  - pattern-not-inside: |
+      if (<... NULL != $RESULT ...>) $S; else $E;
+  - pattern-not-inside: |
+      if (<... !$RESULT ...>) $S;
+      ...
+  - pattern-not-inside: |
+      if (<... !$RESULT ...>) $S; else $E;
+  - pattern-not-inside: |
+      if (<... $RESULT == 0 ...>) $S;
+      ...
+  - pattern-not-inside: |
+      if (<... $RESULT == 0 ...>) $S; else $E;
+  - pattern-not-inside: |
+      if (<... $RESULT != 0 ...>) $S;
+      ...
+  - pattern-not-inside: |
+      if (<... $RESULT != 0 ...>) $S; else $E;
+  - pattern-not-inside: |
+      if ($RESULT) $S;
+  - pattern-not-inside: |
+      if (<... $RESULT && $C ...>) $S;
+  - pattern-not-inside: |
+      if (<... $C && $RESULT ...>) $S;
+  - pattern-not-inside: |
+      if (<... $RESULT && $C ...>) $S;
+      ...
+  - pattern: $ENT.$FIELD

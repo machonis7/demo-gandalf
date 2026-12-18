@@ -1,0 +1,424 @@
+import importlib.util
+import json
+import tempfile
+import unittest
+from pathlib import Path
+
+SPEC = importlib.util.spec_from_file_location(
+    "to_sarif", Path(__file__).resolve().parents[1] / ".scanner" / "to_sarif.py"
+)
+to_sarif = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(to_sarif)
+
+DIFF = """\
+diff --git a/app/web.py b/app/web.py
+--- a/app/web.py
++++ b/app/web.py
+@@ -10,0 +11,2 @@ def handler():
++    name = request.args["name"]
++    util.run(name)
+@@ -20 +22 @@ def other():
+-    old()
++    new()
+diff --git a/new.sh b/new.sh
+--- /dev/null
++++ b/new.sh
+@@ -0,0 +1,3 @@
++#!/bin/bash
++echo hi
++ls
+"""
+
+
+def result(uri, line, end=None, flow=None, level=None, rule="r"):
+    res = {
+        "ruleId": rule,
+        "message": {"text": "m"},
+        "locations": [to_sarif.make_location(uri, line, 1, end)],
+    }
+    if level:
+        res["level"] = level
+    if flow:
+        res["codeFlows"] = [
+            {"threadFlows": [{"locations": [{"location": to_sarif.make_location(uri_, line_)} for uri_, line_ in flow]}]}
+        ]
+    return res
+
+
+class DiffFilterTest(unittest.TestCase):
+    def setUp(self):
+        self.changes = to_sarif.parse_unified_diff(DIFF)
+
+    def test_parse_unified_diff(self):
+        self.assertEqual(self.changes["app/web.py"], {11, 12, 22})
+        self.assertEqual(self.changes["new.sh"], {1, 2, 3})
+
+    def test_line_and_file_scope(self):
+        self.assertTrue(to_sarif.result_is_new(result("app/web.py", 12), self.changes, "lines"))
+        self.assertFalse(to_sarif.result_is_new(result("app/web.py", 15), self.changes, "lines"))
+        self.assertTrue(to_sarif.result_is_new(result("app/web.py", 15), self.changes, "files"))
+        self.assertFalse(to_sarif.result_is_new(result("other.py", 1), self.changes, "files"))
+
+    def test_multiline_region_overlapping_change(self):
+        self.assertTrue(to_sarif.result_is_new(result("app/web.py", 5, end=11), self.changes, "lines"))
+
+    def test_taint_sink_in_unchanged_file_kept_when_source_changed(self):
+        res = result("app/util.py", 4, flow=[("app/web.py", 11), ("app/util.py", 4)])
+        self.assertTrue(to_sarif.result_is_new(res, self.changes, "lines"))
+
+
+class NormalizeAndGateTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.dir = Path(self.tmp.name)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def write(self, name, results):
+        doc = to_sarif.build_sarif(name, "", {}, results)
+        (self.dir / f"{name}.sarif").write_text(json.dumps(doc))
+
+    def test_jscpd_second_fragment_becomes_related_location(self):
+        res = result("/ws/a.py", 79, end=95)
+        res["message"]["text"] = "Clone detected in python, - /ws/a.py[79:28 - 95:68] and /ws/b.py[60:27 - 76:68]"
+        self.write("jscpd", [res])
+        to_sarif.main(["normalize", "--report-dir", str(self.dir), "--workspace", "/ws"])
+        out = json.loads((self.dir / "jscpd.sarif").read_text())["runs"][0]["results"][0]
+        uris = [loc["physicalLocation"]["artifactLocation"]["uri"] for loc in out["locations"] + out["relatedLocations"]]
+        self.assertEqual(uris, ["a.py", "b.py"])
+
+    def test_opengrep_rule_ids_and_workspace_paths_are_cleaned(self):
+        res = result("/ws/a.py", 1, rule="opt.scanner.rules.custom.py-taint-command-injection")
+        res["message"]["text"] = "secret found in /ws/a.py"
+        self.write("opengrep", [res])
+        to_sarif.main(["normalize", "--report-dir", str(self.dir), "--workspace", "/ws"])
+        out = json.loads((self.dir / "opengrep.sarif").read_text())["runs"][0]["results"][0]
+        self.assertEqual(out["ruleId"], "py-taint-command-injection")
+        self.assertEqual(out["message"]["text"], "secret found in a.py")
+
+    def test_duplicates_removed_and_test_paths_demoted(self):
+        dup = result("src/a.c", 5, level="error", rule="nullPointer")
+        self.write("cppcheck", [dup, dup, result("tests/t.c", 1, level="error", rule="memleak")])
+        self.write("gitleaks", [result("tests/key.pem", 1, level="warning", rule="private-key")])
+        to_sarif.main(["normalize", "--report-dir", str(self.dir), "--advisory-paths", r"(^|/)tests/"])
+        cpp = json.loads((self.dir / "cppcheck.sarif").read_text())["runs"][0]["results"]
+        self.assertEqual([(r["locations"][0]["physicalLocation"]["artifactLocation"]["uri"], r["level"]) for r in cpp],
+                         [("src/a.c", "error"), ("tests/t.c", "note")])
+        leak = json.loads((self.dir / "gitleaks.sarif").read_text())["runs"][0]["results"][0]
+        self.assertEqual(leak["level"], "warning")
+
+    def test_findings_in_untracked_files_are_dropped(self):
+        self.write("opengrep", [result("src/a.c", 1, level="error"), result("libtool", 9, level="warning")])
+        tracked = self.dir / "tracked.txt"
+        tracked.write_text("src/a.c\nREADME\n")
+        to_sarif.main(["normalize", "--report-dir", str(self.dir), "--tracked-files", str(tracked)])
+        out = json.loads((self.dir / "opengrep.sarif").read_text())["runs"][0]["results"]
+        self.assertEqual([r["locations"][0]["physicalLocation"]["artifactLocation"]["uri"] for r in out], ["src/a.c"])
+
+    def test_rule_level_override(self):
+        normalize = ["normalize", "--report-dir", str(self.dir), "--rule-level", "ruff:^(E|W)=note"]
+        levels = lambda: [r["level"] for r in json.loads((self.dir / "ruff.sarif").read_text())["runs"][0]["results"]]
+        self.write("ruff", [result("a.py", 1, level="error", rule="E501"), result("a.py", 2, level="error", rule="B006")])
+        to_sarif.main(normalize)
+        self.assertEqual(levels(), ["note", "error"])
+
+    def test_first_matching_rule_level_wins(self):
+        self.write("ruff", [result("a.py", 1, level="error", rule="F821"),
+                            result("a.py", 2, level="error", rule="E501"),
+                            result("a.py", 3, level="error", rule="B019")])
+        to_sarif.main(["normalize", "--report-dir", str(self.dir),
+                       "--rule-level", "ruff:^F82=error", "--rule-level", "ruff:^E=note",
+                       "--rule-level", "ruff:.*=warning"])
+        out = json.loads((self.dir / "ruff.sarif").read_text())["runs"][0]["results"]
+        self.assertEqual([(r["ruleId"], r["level"]) for r in out],
+                         [("F821", "error"), ("E501", "note"), ("B019", "warning")])
+
+    def test_level_falls_back_to_rule_default(self):
+        run = {"tool": {"driver": {"rules": [{"id": "x", "defaultConfiguration": {"level": "note"}}]}}}
+        self.assertEqual(to_sarif.result_level({"ruleId": "x"}, run), "note")
+        self.assertEqual(to_sarif.result_level({"ruleId": "y"}, run), "warning")
+
+
+class CompileDbTest(unittest.TestCase):
+    def test_autotools_entry_becomes_absolute(self):
+        entry = {"directory": "/ws/src", "file": "usrstore.c",
+                 "arguments": ["gcc", "-DHAVE_CONFIG_H", "-I.", "-I", "../include", "-isystem/opt/sdk",
+                               "-c", "-o", "usrstore.o", "usrstore.c"]}
+        out = to_sarif.absolutize_entry(entry)
+        self.assertEqual(out["file"], "/ws/src/usrstore.c")
+        self.assertEqual(out["arguments"], ["gcc", "-DHAVE_CONFIG_H", "-I/ws/src", "-I", "/ws/include",
+                                            "-isystem/opt/sdk", "-c", "-o", "usrstore.o", "/ws/src/usrstore.c"])
+
+    def test_bear_style_absolute_file_relative_argument(self):
+        entry = {"directory": "/ws/src", "file": "/ws/src/tool.c",
+                 "arguments": ["/usr/bin/gcc", "-I.", "-c", "-o", "tool.o", "tool.c"]}
+        out = to_sarif.absolutize_entry(entry)
+        self.assertEqual(out["arguments"], ["/usr/bin/gcc", "-I/ws/src", "-c", "-o", "tool.o", "/ws/src/tool.c"])
+
+    def test_command_string_is_supported(self):
+        out = to_sarif.absolutize_entry({"directory": "/ws/b", "file": "../a.c", "command": "cc -I.. -c ../a.c"})
+        self.assertEqual(out["arguments"], ["cc", "-I/ws", "-c", "/ws/a.c"])
+
+
+class ConvertTest(unittest.TestCase):
+    def test_clang_tidy_only_warnings_as_errors_block(self):
+        text = (
+            "/ws/src/a.cpp:9:12: error: Dereference of null pointer "
+            "[clang-analyzer-core.NullDereference,-warnings-as-errors]\n"
+            "/ws/src/a.cpp:20:5: warning: function has high complexity "
+            "[readability-function-cognitive-complexity]\n"
+            "/ws/src/a.cpp:1:10: error: 'x.h' file not found [clang-diagnostic-error]\n"
+        )
+        results = to_sarif.convert_clang_tidy(text, Path("/ws"))["runs"][0]["results"]
+        self.assertEqual(
+            [(r["ruleId"], r["level"]) for r in results],
+            [
+                ("clang-analyzer-core.NullDereference", "error"),
+                ("readability-function-cognitive-complexity", "note"),
+                ("clang-diagnostic-error", "note"),
+            ],
+        )
+        self.assertEqual(results[0]["locations"][0]["physicalLocation"]["artifactLocation"]["uri"], "src/a.cpp")
+
+    def test_shellcheck_accepts_concatenated_arrays(self):
+        item = '{"file": "/ws/a.sh", "line": 3, "column": 1, "level": "warning", "code": 2034, "message": "x"}'
+        raw = f"[{item}]\n[]\n[{item}, {item}]\n"
+        results = to_sarif.convert_shellcheck(raw, Path("/ws"))["runs"][0]["results"]
+        self.assertEqual(len(results), 3)
+        self.assertEqual(results[0]["locations"][0]["physicalLocation"]["artifactLocation"]["uri"], "a.sh")
+
+    def test_vulture_skips_unused_imports(self):
+        text = (
+            "app/h.py:6: unused import 'os' (90% confidence)\n"
+            "app/h.py:12: unused function 'parse' (60% confidence, 4 lines)\n"
+        )
+        results = to_sarif.convert_vulture(text, Path("/ws"))["runs"][0]["results"]
+        self.assertEqual(len(results), 1)
+        self.assertEqual(results[0]["ruleId"], "vulture/unused-function")
+        self.assertEqual(results[0]["locations"][0]["physicalLocation"]["region"]["endLine"], 15)
+
+
+class BuildServerIntegrationTest(unittest.TestCase):
+    def test_normalize_uri_strips_build_relative_prefix(self):
+        with tempfile.TemporaryDirectory() as d:
+            ws = Path(d)
+            (ws / "src").mkdir()
+            (ws / "src" / "main.cpp").write_text("int main() {}\n", encoding="utf-8")
+            self.assertEqual(to_sarif.normalize_uri("../../src/main.cpp", ws), "src/main.cpp")
+            self.assertEqual(to_sarif.normalize_uri("../../other/missing.cpp", ws), "../../other/missing.cpp")
+
+    def test_compile_db_sanitize_sysroot_and_cppcheck(self):
+        with tempfile.TemporaryDirectory() as d:
+            tmp = Path(d)
+            sysroot = tmp / "sysroot"
+            (sysroot / "c++" / "12").mkdir(parents=True)
+            (sysroot / "x86_64-linux-gnu" / "c++" / "12").mkdir(parents=True)
+            (sysroot / "vendor-sdk" / "1.0").mkdir(parents=True)
+
+            raw_cdb = [
+                {
+                    "directory": "/workdir/src/build/app",
+                    "file": "/workdir/src/src/app.cpp",
+                    "arguments": [
+                        "g++",
+                        "-Werror",
+                        "-fconserve-stack",
+                        "-I/usr/include",
+                        "-I/usr/include/vendor-sdk/1.0",
+                        "-isystem",
+                        "/usr/include",
+                        "-lfoo",
+                        "-Wl,--as-needed",
+                        "/workdir/src/src/app.cpp",
+                    ],
+                }
+            ]
+            in_path = tmp / "compile_commands.json"
+            in_path.write_text(json.dumps(raw_cdb), encoding="utf-8")
+
+            clang_out = tmp / "clang"
+            cpp_out = tmp / "cppcheck"
+            rc = to_sarif.main([
+                "compile-db",
+                "--input", str(in_path),
+                "--output-dir", str(clang_out),
+                "--cppcheck-output-dir", str(cpp_out),
+                "--src-prefix-from", "/workdir/src",
+                "--src-prefix-to", "/workspace",
+                "--sysroot-include", str(sysroot),
+                "--sanitize-clang",
+            ])
+            self.assertEqual(rc, 0)
+
+            clang_entry = json.loads((clang_out / "compile_commands.json").read_text())[0]
+            self.assertEqual(clang_entry["file"], "/workspace/src/app.cpp")
+            # /workspace/build/app does not exist here: an existing parent is recorded instead.
+            self.assertTrue(Path(clang_entry["directory"]).is_dir())
+            self.assertNotIn("-Werror", clang_entry["arguments"])
+            self.assertNotIn("-lfoo", clang_entry["arguments"])
+            self.assertNotIn("-Wl,--as-needed", clang_entry["arguments"])
+            self.assertIn("-Wno-enum-constexpr-conversion", clang_entry["arguments"])
+            # Build-environment headers are system headers for clang: no diagnostics inside them, and
+            # libstdc++ (-isystem c++/12, inserted first) stays ahead of them for #include_next.
+            args = clang_entry["arguments"]
+            self.assertIn(f"-isystem{sysroot}/vendor-sdk/1.0", args)
+            self.assertNotIn(f"-I{sysroot}/vendor-sdk/1.0", args)
+            self.assertFalse(any(a.startswith(f"-I{sysroot}") for a in args))
+            self.assertLess(args.index(str(sysroot / "c++" / "12")), args.index(f"-isystem{sysroot}/vendor-sdk/1.0"))
+
+            cpp_entry = json.loads((cpp_out / "compile_commands.json").read_text())[0]
+            self.assertNotIn("/usr/include", cpp_entry["arguments"])
+            self.assertNotIn(f"-I{sysroot}", cpp_entry["arguments"])
+            self.assertIn(f"-I{sysroot}/vendor-sdk/1.0", cpp_entry["arguments"])
+
+    def test_missing_out_of_tree_build_directory_is_replaced(self):
+        # dh -B build: the build directory is not in the mounted sources; clang-tidy aborts with
+        # "Cannot chdir" (exit 134) unless "directory" exists. Relative paths still resolve against it.
+        with tempfile.TemporaryDirectory() as d:
+            ws = Path(d).resolve() / "workspace"
+            gen = Path(d).resolve() / "gen-src"
+            (ws / "src").mkdir(parents=True)
+            (gen / "build").mkdir(parents=True)
+            entry = {"directory": "/workdir/src/build/src", "file": "../../src/a.cpp",
+                     "arguments": ["g++", "-I.", "-I../../src", "-c", "-o", "a.o", "../../src/a.cpp"]}
+            out = to_sarif.absolutize_entry(entry, src_from="/workdir/src", src_to=str(ws))
+            self.assertEqual(out["directory"], str(ws))
+            self.assertEqual(out["file"], f"{ws}/src/a.cpp")
+            self.assertEqual(out["arguments"], ["g++", f"-I{ws}/build/src", f"-I{ws}/src", "-c", "-o", "a.o",
+                                                f"{ws}/src/a.cpp"])
+            # A mirror of the build directory under the generated sources is preferred.
+            out = to_sarif.absolutize_entry(dict(entry, directory="/workdir/src/build"), src_from="/workdir/src",
+                                            src_to=str(ws), generated_src_dir=str(gen))
+            self.assertEqual(out["directory"], str(gen / "build"))
+            # An existing directory is kept as is.
+            out = to_sarif.absolutize_entry(dict(entry, directory="/workdir/src/src"), src_from="/workdir/src",
+                                            src_to=str(ws))
+            self.assertEqual(out["directory"], f"{ws}/src")
+
+    def test_sysroot_cxx_only_and_newest_gcc(self):
+        with tempfile.TemporaryDirectory() as d:
+            sysroot = Path(d)
+            for ver in ("9", "12"):
+                (sysroot / "c++" / ver).mkdir(parents=True)
+            cxx = to_sarif.absolutize_entry(
+                {"directory": "/src", "file": "/src/a.cpp", "arguments": ["g++", "-c", "/src/a.cpp"]},
+                sysroot_include=str(sysroot), sanitize_clang=True)["arguments"]
+            self.assertIn("-nostdinc++", cxx)
+            self.assertIn(str(sysroot / "c++" / "12"), cxx)
+            self.assertNotIn(str(sysroot / "c++" / "9"), cxx)
+            c = to_sarif.absolutize_entry(
+                {"directory": "/src", "file": "/src/a.c", "arguments": ["gcc", "-c", "/src/a.c"]},
+                sysroot_include=str(sysroot), sanitize_clang=True)["arguments"]
+            self.assertNotIn("-nostdinc++", c)
+            self.assertIn(str(sysroot), c)
+
+    def test_is_cxx(self):
+        self.assertTrue(to_sarif._is_cxx(["cc", "-x", "c++", "a.h"], "a.h"))
+        self.assertTrue(to_sarif._is_cxx(["cc", "-std=gnu++17", "a.inc"], "a.inc"))
+        self.assertTrue(to_sarif._is_cxx(["/usr/bin/x86_64-linux-gnu-g++-12", "a.c"], "a.c"))
+        self.assertFalse(to_sarif._is_cxx(["gcc", "-std=c11", "a.c"], "a.c"))
+
+    def test_merge_combines_rules_and_drops_rule_index(self):
+        def report(rule, uri):
+            return {"runs": [{"tool": {"driver": {"name": "Cppcheck", "rules": [{"id": rule}]}},
+                              "results": [{"ruleId": rule, "ruleIndex": 0, "level": "error",
+                                           "message": {"text": rule},
+                                           "locations": [to_sarif.make_location(uri, 1)]}]}]}
+        merged = to_sarif.merge_sarif([report("nullPointer", "a.c"), report("uninitvar", "b.c"),
+                                       report("nullPointer", "c.c")])
+        run = merged["runs"][0]
+        self.assertEqual(run["tool"]["driver"]["name"], "Cppcheck")
+        self.assertEqual([r["id"] for r in run["tool"]["driver"]["rules"]], ["nullPointer", "uninitvar"])
+        self.assertEqual(len(run["results"]), 3)
+        self.assertTrue(all("ruleIndex" not in r for r in run["results"]))
+        self.assertIsNone(to_sarif.merge_sarif([]))
+
+    def test_merge_without_inputs_writes_nothing(self):
+        with tempfile.TemporaryDirectory() as d:
+            out = Path(d) / "cppcheck.sarif"
+            self.assertEqual(to_sarif.main(["merge", "--output", str(out), str(Path(d) / "*.sarif")]), 0)
+            self.assertFalse(out.exists())
+
+    def test_normalize_moves_parse_failures_to_not_analyzed(self):
+        with tempfile.TemporaryDirectory() as d:
+            ws = Path(d).resolve()
+            reports = ws / "reports"
+            reports.mkdir()
+
+            def result(rule, uri):
+                return {"ruleId": rule, "level": "error", "message": {"text": rule},
+                        "locations": [to_sarif.make_location(uri, 3)]}
+
+            to_sarif.write_sarif(reports / "cppcheck.sarif", {"runs": [{"tool": {"driver": {"name": "Cppcheck"}},
+                "results": [result("syntaxError", "src/a.cpp"), result("internalAstError", "src/b.cpp"),
+                            result("nullPointer", "src/c.cpp")]}]})
+            to_sarif.write_sarif(reports / "opengrep.sarif", {"runs": [{"tool": {"driver": {"name": "opengrep"}},
+                "results": [], "invocations": [{"executionSuccessful": True, "toolExecutionNotifications": [
+                    {"level": "warning", "descriptor": {"id": "Other syntax error"},
+                     "message": {"text": f"Other syntax error at line {ws}/src/c.cpp:469:\n single name expected"}},
+                    {"level": "warning", "descriptor": {"id": "Syntax error"},
+                     "message": {"text": f"Syntax error at line {ws}/build/gen.sh:2:\n `(){{` was unexpected"}},
+                ]}]}]})
+            tracked = ws / "tracked.txt"
+            tracked.write_text("src/a.cpp\nsrc/b.cpp\nsrc/c.cpp\n", encoding="utf-8")
+            listing = reports / "not-analyzed.tsv"
+            listing.write_text("", encoding="utf-8")
+            rc = to_sarif.main(["normalize", "--report-dir", str(reports), "--workspace", str(ws),
+                                "--tracked-files", str(tracked), "--not-analyzed", str(listing),
+                                "--parse-failure-rule", "cppcheck:^(syntaxError|internalAstError)$"])
+            self.assertEqual(rc, 0)
+            cppcheck = to_sarif.read_sarif(reports / "cppcheck.sarif")["runs"][0]["results"]
+            self.assertEqual([r["ruleId"] for r in cppcheck], ["nullPointer"])
+            self.assertEqual(to_sarif.read_not_analyzed(listing), [
+                ("cppcheck", "src/a.cpp", "parse error (syntaxError)"),
+                ("cppcheck", "src/b.cpp", "parse error (internalAstError)"),
+                ("opengrep", "src/c.cpp", "parse error at line 469, taint flows may be missed"),
+            ])  # build/gen.sh is not tracked by git: not listed
+
+    def test_tidy_errors_keeps_error_blocks_and_drops_warning_blocks(self):
+        raw = (
+            "/sysroot/usr/include/boost/sml.hpp:900:3: warning: reserved identifier [bugprone-reserved-identifier]\n"
+            "  900 | #define __BOOST_SML_X 1\n"
+            "      |         ^\n"
+            "/sysroot/usr/include/boost/sml.hpp:10:1: note: expanded from here\n"
+            "   10 | template <class T>\n"
+            "/ws/src/a.cpp:224:21: error: 'signed char' to 'int32_t' [bugprone-signed-char-misuse,-warnings-as-errors]\n"
+            "  224 |     value = *data;\n"
+            "/sysroot/usr/include/vendor-sdk/Handle.h:143:14: error: reference to 'Handle' is ambiguous [clang-diagnostic-error]\n"
+            "  143 |     return Handle::FIRST;\n"
+            "/sysroot/usr/include/vendor-log/Entities.hpp:418:8: note: candidate found by name lookup is 'format::Handle'\n"
+            "  418 | struct Handle : BaseId\n"
+            "Suppressed 190000 warnings (190000 in non-user code).\n"
+            "190001 warnings and 2 errors generated.\n"
+            "Error while processing /ws/src/a.cpp.\n"
+        )
+        out = to_sarif.tidy_error_blocks(raw).splitlines()
+        self.assertEqual(out[:2], ["190001 warnings and 2 errors generated.", "Error while processing /ws/src/a.cpp."])
+        # The compiler error and its candidate note come first, then the finding promoted to error.
+        self.assertIn("reference to 'Handle' is ambiguous", out[2])
+        self.assertIn("candidate found by name lookup", out[4])
+        self.assertIn("bugprone-signed-char-misuse", out[6])
+        self.assertFalse(any("sml.hpp" in line or "__BOOST_SML_X" in line or "template <class T>" in line
+                             for line in out))
+        self.assertFalse(any(line.startswith("Suppressed") for line in out))
+
+    def test_tidy_errors_keeps_crash_tail(self):
+        raw = "".join(f"/ws/a.cpp:{i}:1: warning: w [x]\n" for i in range(5)) + \
+            'LLVM ERROR: Cannot chdir into "/workspace/build/src"!\nStack dump:\n0. Program arguments: clang-tidy\n'
+        out = to_sarif.tidy_error_blocks(raw, max_lines=3)
+        self.assertEqual(out.splitlines(), ['LLVM ERROR: Cannot chdir into "/workspace/build/src"!', "Stack dump:",
+                                            "0. Program arguments: clang-tidy"])
+
+    def test_group_not_analyzed_folds_line_numbers(self):
+        groups = to_sarif.group_not_analyzed([
+            ("opengrep", "a.cpp", "parse error at line 4, taint flows may be missed"),
+            ("opengrep", "b.cpp", "parse error at line 90, taint flows may be missed"),
+            ("clang-tidy", "c.cpp", "crashed or out of memory (exit 134)"),
+        ])
+        self.assertEqual(groups, [(("opengrep", "parse error, taint flows may be missed"), 2),
+                                  (("clang-tidy", "crashed or out of memory"), 1)])
+
+
+if __name__ == "__main__":
+    unittest.main()
