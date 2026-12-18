@@ -14,7 +14,7 @@ rm -f /workdir/bw-output/compile_commands.json
 # Statistics of this build only: several packages may build with the same cache.
 export CCACHE_STATSLOG=/tmp/ccache-stats.log
 {
-  debian/rules clean
+  fakeroot debian/rules clean  # old packages check for root (dh_testroot)
   bear --output /workdir/bw-output/compile_commands.json -- debian/rules build-arch
 } 2>&1 | tee /workdir/bw-output/build.log
 if [[ -s "${CCACHE_STATSLOG}" ]]; then ccache --show-log-stats | sed -n '1,4p'; fi
