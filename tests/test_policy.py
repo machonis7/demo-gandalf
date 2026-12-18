@@ -217,6 +217,15 @@ class PolicyTest(unittest.TestCase):
         self.suppress([{**entry, "also": [], "reason": "owned by the caller"}])  # nothing is accepted silently
         self.assertIn("**cppcheck/memleak** Memory leak: path", self.run_policy("gate")[1])
 
+    def test_warnings_are_listed_but_folded(self):
+        self.write("clang-tidy", [result("a.cpp", 2, "narrow", "warning", "cut to int")])
+        self.write("vulture", [result("a.py", 2, "dead", "warning")])
+        rc, summary = self.run_policy("gate")
+        self.assertEqual(rc, 0)
+        self.assertIn("<details><summary>Worth a look: 1 warning(s)", summary)
+        self.assertIn("- `a.cpp:2` **clang-tidy/narrow** cut to int", summary)
+        self.assertNotIn("Worth a look", self.run_policy("gate", "--scope", "full")[1])
+
     def test_secrets_are_never_merged(self):
         self.write("gitleaks", [result("k", 1, "key"), result("k", 2, "key")])
         self.assertIn("Blocking findings (2)", self.run_policy("gate")[1])

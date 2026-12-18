@@ -136,6 +136,14 @@ class NormalizeAndGateTest(unittest.TestCase):
         entries = [("opengrep", "(flows between files)", "stopped"), ("opengrep", "a.c", "parse error")]
         self.assertEqual(to_sarif.not_analyzed_counts(entries, 0), "opengrep flows between files · opengrep 1 file")
 
+    def test_risky_integer_conversions_are_warnings(self):
+        text = "".join(f"/ws/a.c:{n}:1: warning: {m}\n" for n, m in enumerate((
+            "narrowing conversion from 'size_t' (aka 'unsigned long') to signed type 'int' is x [bugprone-narrowing-conversions]",
+            "narrowing conversion from 'double' to 'float' [bugprone-narrowing-conversions]",
+            "result of multiplication in type 'int' is x [bugprone-implicit-widening-of-multiplication-result]"), 1))
+        results = to_sarif.convert_clang_tidy(text, Path("/ws"))["runs"][0]["results"]
+        self.assertEqual([r["level"] for r in results], ["warning", "note", "warning"])
+
     def test_clang_tidy_path_and_assertions(self):
         (self.dir / "a.cpp").write_text("void f(int *p) {\n  my_assert(p);\n  use(*p);\n  if (p) go();\n  use(*p);\n}\n")
         rule = "[clang-analyzer-core.NullDereference,-warnings-as-errors]"

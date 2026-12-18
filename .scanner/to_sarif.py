@@ -34,6 +34,10 @@ CLANG_NOTE_RE = re.compile(r"^(?P<file>.+?):(?P<line>\d+):(?P<col>\d+):\s+note:\
 ASSERT_CALL_RE = re.compile(r"\b\w*assert\w*\s*\(", re.IGNORECASE)
 ASSUMED_NULL_RE = re.compile(r"^Assuming .*\b(is null|is equal to null|value is null|condition is false|is false)\b")
 MAX_PATH_STEPS = 60
+# Integer conversions behind real overflows: sizes cut to a signed type, products computed in a narrow type.
+# Security patches of jq and libtiff: 4 of the 5 noticed defects. Other narrowing (double to float, ...) stays a note.
+RISKY_CONVERSION_RE = re.compile(
+    r"from '(size_t|ssize_t|ptrdiff_t|tmsize_t|off_t|unsigned long|long|unsigned int|uint32_t|uint64_t|int64_t)'.* to signed type")
 VULTURE_RE = re.compile(
     r"^(?P<file>.+?):(?P<line>\d+): (?P<message>.+?) "
     r"\((?P<confidence>\d+)% confidence(?:, (?P<size>\d+) lines?)?\)\s*$"
@@ -219,6 +223,9 @@ def convert_clang_tidy(raw_text: str, workspace: Path) -> Dict[str, Any]:
             level = "note"
         elif "-warnings-as-errors" in raw_rule:
             level = "error"
+        elif rule_id == "bugprone-implicit-widening-of-multiplication-result" or (
+                rule_id == "bugprone-narrowing-conversions" and RISKY_CONVERSION_RE.search(match.group("message"))):
+            level = "warning"
         else:
             level = "note"
 

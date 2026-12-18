@@ -413,7 +413,7 @@ def same_problem(first: Finding, second: Finding) -> bool:
 
 def group_problems(decided: Iterable[Tuple[Finding, str]]) -> List[Problem]:
     """Merge findings about one defect. Nothing is hidden: the other rules and lines are listed with it."""
-    rank = {"block": 0, "would-block": 1, "suppressed": 2}
+    rank = {"block": 0, "would-block": 1, "warning": 2, "suppressed": 3}
     groups: List[List[Tuple[Finding, str]]] = []
     by_file: Dict[Tuple[str, bool], List[List[Tuple[Finding, str]]]] = {}
     for finding, state in sorted(decided, key=lambda item: (item[0].location, item[0].rule, item[0].message)):
@@ -453,14 +453,25 @@ def short_path(finding: Finding) -> List[str]:
     return steps[-MAX_COMMENT_STEPS:] if len(steps) > 1 else []
 
 
-def describe(problem: Problem) -> str:
+def warning_section(problems: List[Problem], max_items: int = 20) -> List[str]:
+    """Warnings never block and get no comment; folded, so that they do not hide what matters."""
+    if not problems:
+        return []
+    lines = ["", f"<details><summary>Worth a look: {len(problems)} warning(s) in the changed code, they never block</summary>", ""]
+    lines += [f"- {describe(p, False)}" for p in problems[:max_items]]
+    if len(problems) > max_items:
+        lines.append(f"- … and {len(problems) - max_items} more (see report.html)")
+    return lines + ["", "</details>"]
+
+
+def describe(problem: Problem, with_id: bool = True) -> str:
     finding = problem.lead
     uri, line = finding.location
     text = finding.message if len(finding.message) <= 160 else finding.message[:157] + "..."
     # Markdown would drop std::vector<int>, and @name would notify somebody.
     text = text.replace("&", "&amp;").replace("<", "&lt;").replace("@", "@\u200b")
     also = related(problem)
-    name = "" if finding.tool in SECRET_TOOLS else f"`{problem.id}` "
+    name = "" if finding.tool in SECRET_TOOLS or not with_id else f"`{problem.id}` "
     return f"{name}`{uri}:{line}` **{finding.rule}** {text}" + (f" <sub>also: {also}</sub>" if also else "")
 
 
@@ -543,6 +554,7 @@ def cmd_gate(args: argparse.Namespace) -> int:
     report_dir = Path(args.report_dir)
     policy = make_policy(args)
     decisions: List[Tuple[Finding, str]] = []
+    warnings: List[Tuple[Finding, str]] = []
     rows: List[Tuple[Any, ...]] = []
     by_rule: Dict[str, int] = {}
     for path, data in read_reports(report_dir):
@@ -555,6 +567,8 @@ def cmd_gate(args: argparse.Namespace) -> int:
             decision = policy.decide(finding)
             if decision:
                 decisions.append((finding, decision))
+            elif finding.level == "warning" and not finding.suppression and finding.tool not in policy.advisory:
+                warnings.append((finding, "warning"))
             if finding.suppression:
                 accepted += 1
                 continue
@@ -608,6 +622,7 @@ def cmd_gate(args: argparse.Namespace) -> int:
     else:
         lines += finding_section("Would block once enforced", decided["would-block"], args.max_items)
         lines += suppression_help(decided["block"] + decided["would-block"], args.max_items)
+        lines += warning_section(group_problems(warnings))
     if health:
         lines += ["", "### Analysis health", "",
                   "These files could not be analyzed, so a passed quality gate says nothing about them. "

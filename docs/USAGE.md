@@ -55,7 +55,7 @@ line added or changed by the pull request (for data-flow findings: any step of t
 
 | Tool | error (blocks) | warning | note |
 |---|---|---|---|
-| clang-tidy | Clang Static Analyzer defects (null deref, leaks, use-after-free, uninitialized values, division by zero) and selected CERT/bugprone checks (`CLANG_TIDY_WERROR`) | `CLANG_TIDY_WARNING_RULES`: unchecked `std::optional` access, `signed char` misuse | all other checks (`insecureAPI`, complexity, unused code, …) |
+| clang-tidy | Clang Static Analyzer defects (null deref, leaks, use-after-free, uninitialized values, division by zero) and selected CERT/bugprone checks (`CLANG_TIDY_WERROR`) | `CLANG_TIDY_WARNING_RULES`: unchecked `std::optional` access, `signed char` misuse, out-of-bounds access (experimental clang checks); sizes cut to `int`, products overflowing before they are widened | all other checks (`insecureAPI`, complexity, unused code, …) |
 | Cppcheck | errors and warnings: out-of-bounds, leaks, double free, overflow, uninitialized variables | – | style, performance, portability, member initialization (`uninitMemberVar*`, `selfInitialization`) and other `CPPCHECK_ADVISORY_RULES` |
 | Opengrep | rules with severity ERROR: command/SQL injection, unsafe deserialization, format string, buffer overflow from untrusted input; `curl \| bash`, use-after-free (`OPENGREP_BLOCKING_RULES`) | path traversal, other WARNING rules | INFO rules |
 | Bandit | high severity (`shell=True`, …) | medium severity, `BANDIT_WARNING_RULES` (weak hash) | – |
@@ -179,7 +179,7 @@ job summary.
 | `CLANG_TIDY_FILE_TIMEOUT` | `0` (no limit) | Seconds per file for clang-tidy; slower files are listed as not analyzed |
 | `CDB_SRC_PREFIX`, `SYSROOT_INCLUDE_DIR` | – | See [Running next to a build](#running-next-to-a-build-build-server) |
 | `CLANG_TIDY_CHECKS`, `CLANG_TIDY_WERROR` | see `entrypoint.sh` | Used when the repository has no `.clang-tidy` |
-| `CLANG_TIDY_WARNING_RULES` | `unchecked-optional-access`, `signed-char-misuse`/`cert-str34-c` | clang-tidy rule-id regex reported as warning (annotated, never blocking): checks with many false alarms on real code |
+| `CLANG_TIDY_WARNING_RULES` | `unchecked-optional-access`, `signed-char-misuse`/`cert-str34-c`, `clang-analyzer-alpha.*`, … | clang-tidy rule-id regex reported as warning (listed, never blocking): checks with many false alarms on real code |
 | `CPPCHECK_ADVISORY_RULES` | `nullPointerRedundantCheck`, `uninitMemberVar*`, `selfInitialization`, `duplInheritedMember` | Cppcheck rule-id regex reported as note (member checks: Cppcheck often misses constructors without system headers) |
 | `CPPCHECK_WARNING_RULES` | `dangerousTypeCast`, `nullPointerOutOfMemory`, `nullPointerArithmeticOutOfMemory` | Cppcheck rule-id regex reported as warning |
 | `RUFF_SELECT` | `E,W,F,B,C90,N,UP,SIM` | Used when the repository has no Ruff configuration |

@@ -155,14 +155,15 @@ ADVISORY_TOOLS="${ADVISORY_TOOLS:-jscpd,vulture,cppcheck-misra}"
 FAIL_ON_DUPLICATION="${FAIL_ON_DUPLICATION:-false}"
 ENABLE_MISRA="${ENABLE_MISRA:-false}"
 EXCLUDE_DIRS="${EXCLUDE_DIRS:-.git,.scanner-build,sarif-reports,build,third_party,vendor,node_modules,.venv,venv}"
-CLANG_TIDY_CHECKS="${CLANG_TIDY_CHECKS:--*,clang-analyzer-*,bugprone-*,cert-*,misc-unused-*,readability-function-cognitive-complexity,-bugprone-easily-swappable-parameters,-cert-err58-cpp}"
+CLANG_TIDY_CHECKS="${CLANG_TIDY_CHECKS:--*,clang-analyzer-*,-clang-analyzer-alpha.*,clang-analyzer-alpha.security.ArrayBoundV2,clang-analyzer-alpha.security.taint.TaintPropagation,clang-analyzer-alpha.unix.cstring.OutOfBounds,bugprone-*,cert-*,misc-unused-*,readability-function-cognitive-complexity,-bugprone-easily-swappable-parameters,-cert-err58-cpp}"
 CLANG_TIDY_WERROR="${CLANG_TIDY_WERROR:-clang-analyzer-*,-clang-analyzer-deadcode.*,-clang-analyzer-security.insecureAPI.*,-clang-analyzer-optin.performance.*,bugprone-use-after-move,bugprone-dangling-handle,bugprone-undefined-memory-manipulation,bugprone-sizeof-expression,bugprone-infinite-loop,bugprone-unchecked-optional-access,cert-mem57-cpp,cert-str34-c,cert-flp30-c,cert-env33-c}"
 # clang-tidy: checks promoted to errors (CLANG_TIDY_WERROR) that are reported as warnings: annotated, never blocking.
 # Triage on a large internal C++ repository: unchecked-optional-access does not see through optional wrappers (IsSet()/Get()) or a
 # has_value() kept in a bool (15 of 15 not actionable); signed-char-misuse flags thrift byte fields (13 of 14);
 # cert-flp30-c/FloatLoopCounter flag integer loops that also advance a float (assimp: 4 of 4); UninitializedObject flags
-# fields that are set later on purpose.
-CLANG_TIDY_WARNING_RULES="${CLANG_TIDY_WARNING_RULES:-^(bugprone-unchecked-optional-access|bugprone-signed-char-misuse|cert-str34-c|cert-flp30-c|clang-analyzer-optin\.cplusplus\.(VirtualCall|UninitializedObject)|clang-analyzer-security\.FloatLoopCounter)$}"
+# fields that are set later on purpose. The experimental (alpha) checks were chosen on security patches of jq and libtiff:
+# ArrayBoundV2 found one more defect with 28 findings in both projects.
+CLANG_TIDY_WARNING_RULES="${CLANG_TIDY_WARNING_RULES:-^(bugprone-unchecked-optional-access|bugprone-signed-char-misuse|cert-str34-c|cert-flp30-c|clang-analyzer-optin\.cplusplus\.(VirtualCall|UninitializedObject)|clang-analyzer-security\.FloatLoopCounter|clang-analyzer-alpha\..*)$}"
 RUFF_SELECT="${RUFF_SELECT:-E,W,F,B,C90,N,UP,SIM}"
 # Ruff: crashes and real bugs block; everything else selected is a warning; style/opinions are notes.
 RUFF_BLOCKING_RULES="${RUFF_BLOCKING_RULES:-^(E9|F63|F7|F82|B006|B012|B023|B026)}"
@@ -403,7 +404,7 @@ if [[ ${#CPP_FILES[@]} -gt 0 ]]; then
   if [[ -f "${WORKSPACE}/.clang-tidy" ]]; then
     log "    using repository .clang-tidy configuration"
   else
-    TIDY_ARGS+=("--checks=${CLANG_TIDY_CHECKS}" "--warnings-as-errors=${CLANG_TIDY_WERROR}")
+    TIDY_ARGS+=(--allow-enabling-analyzer-alpha-checkers "--checks=${CLANG_TIDY_CHECKS}" "--warnings-as-errors=${CLANG_TIDY_WERROR}")
   fi
   limits=""
   [[ "${CLANG_TIDY_MAX_MEM_MB}" -gt 0 ]] && limits+=", memory limit ${CLANG_TIDY_MAX_MEM_MB} MB"
