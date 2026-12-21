@@ -1,0 +1,112 @@
+
+== jq: 896 findings in the vulnerable version, 5 of them gone after the patches
+  CVE-2026-41257: warning
+      warning src/exec_stack.h:85 clang-tidy/bugprone-narrowing-conversions: "narrowing conversion from 'size_t' (aka 'unsigned long') to signed type 'int' is implementation-defined"
+  CVE-2026-44777: note
+      note    src/linker.c:330 clang-tidy/bugprone-multi-level-implicit-pointer-conversion: "multilevel pointer conversion from 'void *' to 'char **', please use explicit cast"
+      note    src/linker.c:330 clang-tidy/bugprone-multi-level-implicit-pointer-conversion: "multilevel pointer conversion from 'char **' to 'void *', please use explicit cast"
+      note    src/linker.c:387 clang-tidy/bugprone-multi-level-implicit-pointer-conversion: "multilevel pointer conversion from 'char **' to 'void *', please use explicit cast"
+  GHSA-ggc9-rpv2: warning
+      warning src/jv_unicode.c:18 clang-tidy/clang-analyzer-alpha.security.ArrayBoundV2: 'Out of bound access to memory after the end of the region'
+  usable: 15, near only: 8, nothing: 4, warning: 2, note: 1
+
+== expat: 604 findings in the vulnerable version, 10 of them gone after the patches
+  CVE-2023-52425: note
+      note    expat/lib/xmlparse.c:605 clang-tidy/clang-analyzer-optin.performance.Padding: "Excessive padding in 'struct XML_ParserStruct' (35 padding bytes, where 3 is optimal). Optimal fields order: m"
+      note    expat/xmlwf/xmlwf_helpgen.py:82 ruff/E501: 'Line too long (123 > 88)'
+  CVE-2024-8176: note
+      note    expat/lib/xmlparse.c:714 clang-tidy/bugprone-macro-parentheses: 'macro argument should be enclosed in parentheses'
+      note    expat/lib/xmlparse.c:713 clang-tidy/bugprone-macro-parentheses: 'macro argument should be enclosed in parentheses'
+      note    expat/lib/xmlparse.c:712 clang-tidy/bugprone-macro-parentheses: 'macro argument should be enclosed in parentheses'
+  CVE-2025-59375: note
+      note    expat/lib/xmlparse.c:7050 clang-tidy/bugprone-multi-level-implicit-pointer-conversion: "multilevel pointer conversion from 'void *' to 'NAMED **', please use explicit cast"
+      note    expat/lib/xmlparse.c:7143 clang-tidy/bugprone-multi-level-implicit-pointer-conversion: "multilevel pointer conversion from 'NAMED **' to 'void *', please use explicit cast"
+      note    expat/lib/xmlparse.c:7106 clang-tidy/bugprone-multi-level-implicit-pointer-conversion: "multilevel pointer conversion from 'NAMED **' to 'void *', please use explicit cast"
+      note    expat/lib/xmlparse.c:7090 clang-tidy/bugprone-multi-level-implicit-pointer-conversion: "multilevel pointer conversion from 'void *' to 'NAMED **', please use explicit cast"
+  CVE-2026-56132: note
+      note    expat/lib/xmlparse.c:7090 clang-tidy/bugprone-multi-level-implicit-pointer-conversion: "multilevel pointer conversion from 'void *' to 'NAMED **', please use explicit cast"
+  CVE-2026-56403: note
+      note    expat/lib/xmlparse.c:3707 clang-tidy/clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling: "Call to function 'memcpy' is insecure as it does not provide security checks introduced in the C11 standard. R"
+  usable: 29, nothing: 13, near only: 11, note: 5, no source change: 4
+
+== tiff: 2823 findings in the vulnerable version, 8 of them gone after the patches
+  CVE-2025-9900: warning
+      warning libtiff/tif_getimage.c:621 clang-tidy/bugprone-implicit-widening-of-multiplication-result: "result of multiplication in type 'uint32_t' (aka 'unsigned int') is used as a pointer offset after an implicit"
+  CVE-2026-4775: warning
+      warning libtiff/tif_getimage.c:2367 clang-tidy/bugprone-narrowing-conversions: "narrowing conversion from 'uint32_t' (aka 'unsigned int') to signed type 'int32_t' (aka 'int') is implementati"
+      warning libtiff/tif_getimage.c:2211 clang-tidy/bugprone-narrowing-conversions: "narrowing conversion from 'uint32_t' (aka 'unsigned int') to signed type 'int32_t' (aka 'int') is implementati"
+      warning libtiff/tif_getimage.c:2470 clang-tidy/bugprone-narrowing-conversions: "narrowing conversion from 'uint32_t' (aka 'unsigned int') to signed type 'int32_t' (aka 'int') is implementati"
+      warning libtiff/tif_getimage.c:2071 clang-tidy/bugprone-narrowing-conversions: "narrowing conversion from 'uint32_t' (aka 'unsigned int') to signed type 'int32_t' (aka 'int') is implementati"
+  CVE-2026-52490: warning
+      warning tools/tiffcrop.c:6731 clang-tidy/bugprone-narrowing-conversions: "narrowing conversion from 'uint32_t' (aka 'unsigned int') to signed type 'int' is implementation-defined"
+  usable: 16, near only: 7, nothing: 6, no source change: 3, warning: 3
+
+== imagemagick: 10046 findings in the vulnerable version, 80 of them gone after the patches
+  CVE-2026-102635: note
+      note    coders/gif.c:1242 clang-tidy/clang-analyzer-deadcode.DeadStores: "Value stored to 'profile' is never read"
+      note    coders/gif.c:1196 clang-tidy/clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling: "Call to function 'memset' is insecure as it does not provide security checks introduced in the C11 standard. R"
+  CVE-2026-106568: note
+      note    magick/xml-tree.c:1794 clang-tidy/bugprone-multi-level-implicit-pointer-conversion: "multilevel pointer conversion from 'char **' to 'void *', please use explicit cast"
+      note    magick/xml-tree.c:1793 clang-tidy/clang-analyzer-deadcode.DeadStores: "Value stored to 'predefined_entitites' is never read"
+  CVE-2026-106580: note
+      note    coders/cut.c:457 clang-tidy/bugprone-assignment-in-if-condition: "an assignment within an 'if' condition is bug-prone"
+      note    coders/cut.c:473 clang-tidy/bugprone-assignment-in-if-condition: "an assignment within an 'if' condition is bug-prone"
+      note    coders/cut.c:461 clang-tidy/bugprone-assignment-in-if-condition: "an assignment within an 'if' condition is bug-prone"
+      note    coders/cut.c:464 clang-tidy/bugprone-assignment-in-if-condition: "an assignment within an 'if' condition is bug-prone"
+  CVE-2026-107210: note
+      note    coders/mat.c:586 clang-tidy/bugprone-assignment-in-if-condition: "an assignment within an 'if' condition is bug-prone"
+      note    coders/mat.c:490 clang-tidy/readability-function-cognitive-complexity: "function 'decompress_block' has cognitive complexity of 29 (threshold 25)"
+  CVE-2026-109264: warning
+      warning coders/meta.c:180 clang-tidy/bugprone-narrowing-conversions: "narrowing conversion from 'ssize_t' (aka 'long') to signed type 'int' is implementation-defined"
+      warning coders/meta.c:183 clang-tidy/bugprone-narrowing-conversions: "narrowing conversion from 'ssize_t' (aka 'long') to signed type 'int' is implementation-defined"
+      note    magick/token.c:540 clang-tidy/clang-analyzer-deadcode.DeadStores: "Value stored to 'target' is never read"
+      note    magick/locale.c:1662 clang-tidy/readability-function-cognitive-complexity: "function 'LocaleUppercase' has cognitive complexity of 29 (threshold 25)"
+  CVE-2026-116140: note
+      note    magick/string.c:2080 clang-tidy/clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling: "Call to function 'memcpy' is insecure as it does not provide security checks introduced in the C11 standard. R"
+  CVE-2026-116146: note
+      note    coders/msl.c:4493 clang-tidy/clang-analyzer-deadcode.DeadStores: "Value stored to 'profile_image' is never read"
+      note    coders/msl.c:2104 clang-tidy/clang-analyzer-deadcode.DeadStores: "Value stored to 'rotate_image' is never read"
+      note    coders/msl.c:7244 clang-tidy/clang-analyzer-deadcode.DeadStores: "Value stored to 'texture_image' is never read"
+  CVE-2026-116154: note
+      note    magick/xml-tree.c:1931 clang-tidy/clang-analyzer-deadcode.DeadStores: "Value stored to 'predefined_entitites' is never read"
+      note    magick/xml-tree.c:1931 clang-tidy/bugprone-multi-level-implicit-pointer-conversion: "multilevel pointer conversion from 'char **' to 'void *', please use explicit cast"
+  CVE-2026-116155: note
+      note    magick/xml-tree.c:1931 clang-tidy/clang-analyzer-deadcode.DeadStores: "Value stored to 'predefined_entitites' is never read"
+      note    magick/xml-tree.c:1931 clang-tidy/bugprone-multi-level-implicit-pointer-conversion: "multilevel pointer conversion from 'char **' to 'void *', please use explicit cast"
+  CVE-2026-130656: error
+      error   coders/png.c:2877 clang-tidy/clang-analyzer-core.uninitialized.ArraySubscript: 'Array subscript is undefined'
+  CVE-2026-86424: note
+      note    magick/policy-private.h:107 clang-tidy/clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling: "Call to function 'memcpy' is insecure as it does not provide security checks introduced in the C11 standard. R"
+      note    magick/policy-private.h:43 clang-tidy/readability-function-cognitive-complexity: "function 'IsPathContainsSymlink' has cognitive complexity of 28 (threshold 25)"
+  CVE-2026-93586: warning
+      warning magick/blob.c:2734 clang-tidy/bugprone-narrowing-conversions: "narrowing conversion from 'long' to signed type 'int' is implementation-defined"
+      note    magick/blob.c:2075 clang-tidy/clang-analyzer-deadcode.DeadStores: "Value stored to 'clone_info' is never read"
+      note    magick/blob.c:2007 clang-tidy/clang-analyzer-deadcode.DeadStores: "Value stored to 'clone_info' is never read"
+  GHSA-pp97-v3gv: note
+      note    magick/property.c:1669 clang-tidy/misc-unused-parameters: "parameter 'property' is unused"
+      note    magick/property.c:1803 clang-tidy/clang-analyzer-deadcode.DeadStores: "Value stored to 'exception' is never read"
+      note    magick/property.c:561 clang-tidy/readability-function-cognitive-complexity: "function 'Get8BIMProperty' has cognitive complexity of 76 (threshold 25)"
+      note    magick/xml-tree.c:1382 clang-tidy/readability-function-cognitive-complexity: "function 'ParseEntities' has cognitive complexity of 115 (threshold 25)"
+  GHSA-vj7g-384h: note
+      note    magick/xml-tree.c:1868 clang-tidy/clang-analyzer-deadcode.DeadStores: "Value stored to 'predefined_entitites' is never read"
+      note    magick/xml-tree.c:1869 clang-tidy/bugprone-multi-level-implicit-pointer-conversion: "multilevel pointer conversion from 'char **' to 'void *', please use explicit cast"
+      note    magick/xml-tree.c:1810 clang-tidy/bugprone-multi-level-implicit-pointer-conversion: "multilevel pointer conversion from 'char **' to 'void *', please use explicit cast"
+      note    magick/xml-tree.c:1846 clang-tidy/clang-analyzer-deadcode.DeadStores: "Value stored to 'predefined_entitites' is never read"
+  usable: 73, near only: 39, nothing: 20, note: 11, no source change: 4, warning: 2, error: 1
+
+TOTAL {'usable': 133, 'near only': 65, 'nothing': 43, 'warning': 7, 'note': 17, 'no source change': 11, 'error': 1}
+
+Rules that noticed a patched defect (number of CVEs):
+    9 note    clang-tidy/clang-analyzer-deadcode.DeadStores
+    7 note    clang-tidy/bugprone-multi-level-implicit-pointer-conversion
+    5 warning clang-tidy/bugprone-narrowing-conversions
+    4 note    clang-tidy/clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling
+    4 note    clang-tidy/readability-function-cognitive-complexity
+    2 note    clang-tidy/bugprone-assignment-in-if-condition
+    1 warning clang-tidy/clang-analyzer-alpha.security.ArrayBoundV2
+    1 note    ruff/E501
+    1 note    clang-tidy/clang-analyzer-optin.performance.Padding
+    1 note    clang-tidy/bugprone-macro-parentheses
+    1 warning clang-tidy/bugprone-implicit-widening-of-multiplication-result
+    1 error   clang-tidy/clang-analyzer-core.uninitialized.ArraySubscript
+    1 note    clang-tidy/misc-unused-parameters

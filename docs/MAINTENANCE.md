@@ -15,17 +15,24 @@ For the team that owns the scanner. Using it in a repository: [USAGE.md](USAGE.m
 |---|---|
 | [`.scanner/Dockerfile`](../.scanner/Dockerfile) | The image: every tool version (`ARG …_VERSION`) and download checksum (`ARG …_SHA256`) |
 | [`.scanner/entrypoint.sh`](../.scanner/entrypoint.sh) | Orchestration: target files, running the tools, defaults of every setting |
-| [`.scanner/to_sarif.py`](../.scanner/to_sarif.py) | SARIF conversion, normalization, new-code filter, severity policy, gate and summary |
+| [`.scanner/to_sarif.py`](../.scanner/to_sarif.py) | SARIF conversion, normalization, new-code filter, compile database handling |
+| [`.scanner/policy.py`](../.scanner/policy.py) | Severity policy, `.gandalf.yml`, grouping into problems and fingerprints, gate, `summary.md`, `report.html`, comparison with the last full scan |
 | [`.scanner/rules/`](../.scanner/rules) | Custom Opengrep rules: taint (Python, C/C++) and POSIX API misuse (C/C++) |
 | [`tests/rules/`](../tests/rules) | Annotated test files for custom rules (`// ruleid:` / `// ok:`), run by the e2e test |
 | [`.scanner/registry-rules.txt`](../.scanner/registry-rules.txt) | Selected rules from opengrep-rules (pinned commit) |
 | [`.scanner/gitleaks.toml`](../.scanner/gitleaks.toml) | Gitleaks defaults + extra secret rules |
-| [`.github/workflows/scan.yml`](../.github/workflows/scan.yml) | Reusable workflow used by repositories (`@v1`) |
+| [`.github/workflows/scan.yml`](../.github/workflows/scan.yml) | Reusable workflow for repositories without a package build (`@v1`) |
+| [`.github/workflows/package-scan.yml`](../.github/workflows/package-scan.yml) | Reusable workflow for Debian packages: build on the builder, scan, comment (`@main`) |
+| [`.github/workflows/accept.yml`](../.github/workflows/accept.yml) | Reusable workflow answering `/gandalf accept` comments |
+| [`cli/gandalf`](../cli/gandalf), [`cli/github_pr.py`](../cli/github_pr.py) | Package scans (build, prepare, scan, publish); pull request comment and `/gandalf accept` (also in the image) |
+| [`buildenv/`](../buildenv) | Build environment of a package: records the compile database, collects headers and generated files |
+| [`runner/`](../runner) | A computer as self-hosted builder (Docker Compose) |
+| [`benchmark/`](../benchmark) | Comparison with CodeQL on known vulnerabilities ([CODEQL-COMPARISON.md](CODEQL-COMPARISON.md)) |
 | [`.github/workflows/build-scanner.yml`](../.github/workflows/build-scanner.yml) | Test → build → e2e → Trivy → publish → release |
 | [`.github/workflows/benchmark.yml`](../.github/workflows/benchmark.yml) | Full report-only scans for false-positive measurement |
 | [`scripts/bump-tool.py`](../scripts/bump-tool.py) | Check and bump tool versions with checksums |
 | [`scripts/scan-local.sh`](../scripts/scan-local.sh), [`scripts/triage.py`](../scripts/triage.py) | Local report-only scan of any repository and TP/FP triage sheet |
-| [`tests/`](../tests) | Unit tests of `to_sarif.py`; [`tests/e2e/run.sh`](../tests/e2e/run.sh) end-to-end test of the image |
+| [`tests/`](../tests) | Unit tests of the scripts; [`tests/e2e/run.sh`](../tests/e2e/run.sh) end-to-end test of the image |
 | [`templates/`](../templates) | Files repositories copy when onboarding |
 
 ## How a scan works
@@ -43,7 +50,7 @@ flowchart LR
   C & D & E & F & G & H & I --> N[normalize: paths, levels, dedupe]
   N --> Q[filter: findings on changed lines]
   Q --> S[gate + summary.md]
-  S --> T[reviewdog annotations / SARIF artifacts]
+  S --> T[Gandalf comment, line comments, SARIF artifacts]
 ```
 
 Severity policy: each finding ends up as `error` (blocks), `warning` or `note`. The defaults of the
@@ -98,11 +105,11 @@ Special cases:
 git tag v1.3.0 && git push origin v1.3.0
 ```
 
-CI then builds, tests and publishes `ghcr.io/<owner>/gandalf:1.3.0`, `:1.3`, `:1`, moves the `v1`
+CI then builds, tests and publishes `ghcr.io/<owner>/demo-gandalf:1.3.0`, `:1.3`, `:1`, moves the `v1`
 tag of this repository to the release and creates a GitHub Release with the image digest.
 
 Repositories use `scan.yml@v1` with the `:1` image and pick the release up on their next run. To freeze a
-repository, pin both: `scan.yml@v1.3.0` and `image: ghcr.io/<owner>/gandalf:1.3.0` (or a digest).
+repository, pin both: `scan.yml@v1.3.0` and `image: ghcr.io/<owner>/demo-gandalf:1.3.0` (or a digest).
 
 Versioning: patch = fixes and tool patch updates; minor = new checks, new tool versions, policy changes (may add
 findings); major = breaking changes to workflow inputs, settings or outputs (new `v2` tag, repositories opt in).
@@ -110,7 +117,7 @@ findings); major = breaking changes to workflow inputs, settings or outputs (new
 Rollback: re-tag the previous release commit as a new patch version (`git tag v1.3.1 <old-commit>`), or let
 repositories pin the previous image temporarily.
 
-Access for consuming repositories: the GHCR package (*Packages → gandalf → Package settings*) is **Internal** or
+Access for consuming repositories: the GHCR package (*Packages → demo-gandalf → Package settings*) is **Internal** or
 **Private** with *Manage Actions access* granting the consuming repositories, or Public. While this repository is
 private, *Settings → Actions → General → Access* must allow repositories of the organization to use `scan.yml`.
 

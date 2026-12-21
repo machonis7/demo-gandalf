@@ -188,6 +188,7 @@ COPY --from=downloads /out/rules /opt/scanner/rules/registry
 COPY .scanner/rules /opt/scanner/rules/custom
 COPY .scanner/gitleaks.toml /opt/scanner/gitleaks.toml
 COPY --chmod=0755 .scanner/to_sarif.py /usr/local/bin/to_sarif.py
+COPY --chmod=0755 cli/github_pr.py /usr/local/bin/github_pr.py
 COPY --chmod=0755 .scanner/policy.py /usr/local/bin/policy.py
 COPY --chmod=0755 .scanner/entrypoint.sh /usr/local/bin/entrypoint.sh
 

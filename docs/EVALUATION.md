@@ -1,6 +1,6 @@
 # Static Code Analysis for C/C++, Python and Bash — Tool Evaluation & Recommendation
 
-*Status: POC complete · Evaluated release: `v1.2.2` · December 2026*
+*Status: POC complete, demo of the pull request flow · Evaluated release: `v1.2.2`, updated 21 December 2026*
 
 ## 1. Recommendation (TL;DR)
 
@@ -15,7 +15,7 @@ pinned container image and a reusable GitHub Actions workflow (also runnable in 
 | Taint / data-flow (all languages) | **Opengrep** (LGPL fork of Semgrep CE with free cross-file taint) + custom rules |
 | Secrets | **Gitleaks** (+ custom rules for URL credentials and password literals) |
 | Duplication | **jscpd** |
-| PR annotations | **reviewdog** (works on private repos with the default `GITHUB_TOKEN`) |
+| PR results | Own Gandalf comment with `/gandalf accept`, comments on changed lines (REST API, default `GITHUB_TOKEN`, private repos); **reviewdog** optional |
 
 Do **not** use: SonarQube Community Build (no C/C++ analyzer, no PR/branch analysis), CodeQL / GitHub Code Scanning
 on private repos (requires a paid GitHub Code Security license — verified), Semgrep CE as-is (registry rules license
@@ -40,7 +40,7 @@ Known gaps that need either acceptance or a paid tool: full MISRA C:2012 / MISRA
 | **Gitleaks** | MIT ✅ | any | Hardcoded secrets (commit range or working tree) | CLI; native SARIF | v8.30.1 (2026-03), 31.6k★ | ✅ Selected (added) |
 | **jscpd** | MIT ✅ | any (C, C++, Python, Bash) | Duplicated code | CLI; native SARIF | v5.4.3 (2026-11), 6.7k★ (we pin 4.3.0) | ✅ Selected, advisory (added) |
 | **SonarQube Community Build + sonar-cxx** | LGPL-3.0 ✅ | Python, Bash (via plugins); C/C++ **only via sonar-cxx** (imports clang-tidy/Cppcheck reports) | Dashboard, smells, duplication | Needs a server + DB; **no PR/branch analysis in Community** → no PR gate | sonar-cxx 2.3.1 (2026-10), 1.1k★ | ❌ Not selected (ops cost, no PR gate, no native C/C++) |
-| CodeQL / GitHub Code Scanning | Free only for public repos; private repos need GitHub Code Security (per committer) | C/C++, Python | Best-in-class taint | Native | Active | ❌ License — **verified**: SARIF upload fails on a private repo (`Code scanning is not enabled`) |
+| CodeQL / GitHub Code Scanning | Free only for public repos; private repos need GitHub Code Security (per committer) | C/C++, Python | Best-in-class taint | Native | Active | ❌ License — **verified**: SARIF upload fails on a private repo (`Code scanning is not enabled`). Measured on 133 known vulnerabilities: 1 found, Gandalf 5 ([comparison](CODEQL-COMPARISON.md)) |
 | Pysa (pyre-check) | MIT | Python | Interprocedural taint | CLI | **Archived** | ❌ |
 
 ## 3. Coverage of the required scan types
@@ -67,7 +67,8 @@ Known gaps that need either acceptance or a paid tool: full MISRA C:2012 / MISRA
   (always error), destructive shell bugs; **warning** is annotated but does not block — medium-risk patterns
   (weak hash, path traversal, unused variable, unquoted expansion); **note** is informational — style, PEP 8,
   complexity, duplication, dead code, MISRA, and anything in test/fuzz/example code (except secrets).
-* Results: PR annotations per tool (reviewdog), Markdown job summary, SARIF 2.1.0 artifacts; optional upload to GitHub
+* Results: one Gandalf comment per pull request (problems, ids for `/gandalf accept`), comments on changed lines,
+  Markdown job summary, `report.html`, SARIF 2.1.0 artifacts; reviewdog annotations optional; optional upload to GitHub
   Code Scanning for public repos or when a license exists. Jenkins: Warnings NG plugin reads the same SARIF files.
 
 ## 5. False-positive measurement
@@ -110,6 +111,13 @@ Interpretation:
 * Taint rules were checked on vulnerable and safe variants: no findings on the safe ones
   (constant commands, parameterized SQL, `int()`/`shlex.quote()` sanitizers, outgoing HTTP request objects).
 
+### Known vulnerabilities, compared with CodeQL (December 2026)
+
+Four Debian packages (jq, expat, tiff, ImageMagick), each scanned with and without its security patches, with the real
+build. Of 133 vulnerabilities that change source code Gandalf noticed 5 (one of them blocking), CodeQL 1 (a taint flow
+Gandalf missed). Neither tool replaces fuzzing and review; Gandalf is not weaker than CodeQL on C/C++ and needs no
+licence. Method, findings and scripts: [CODEQL-COMPARISON.md](CODEQL-COMPARISON.md).
+
 ### First internal C++ repository (December 2026)
 
 Full scan next to a real build: ~240 C++ translation units, real compile database, build-environment headers and
@@ -127,6 +135,11 @@ generated thrift code. Lessons, all fixed in the scanner:
 
 After tuning, about three quarters of the remaining blocking findings were real defects (use-after-move,
 uninitialized fields, aliasing casts, committed private keys); the rest were isolated false positives.
+
+Second full scan with the current scanner (21 December), same build data: blocking findings in new code 52 → 14
+(4 committed private keys, 5 real code defects, 5 isolated false positives), C++ files clang-tidy could not compile
+36 → 26 (11 %, compile errors in the code and its library headers, not in the scanner). Most of the time went to 40
+files on which Cppcheck reached its 600 s limit.
 
 ## 6. Operations
 
@@ -149,7 +162,7 @@ uninitialized fields, aliasing casts, committed private keys); the rest were iso
 
 ## 7. Next steps
 
-1. Run the benchmark workflow on one or two internal repositories (C/C++ with real `compile_commands.json`, Python)
-   and review the advisory/blocking split with the teams.
+1. Run pull requests of one or two internal repositories in shadow mode for two weeks (C/C++ with the real build,
+   Python), then decide which rules block (`GATE_MODE=enforce`).
 2. Decide on MISRA/CERT: advisory subset (free) vs. certified compliance reporting (paid, e.g. Cppcheck Premium).
 3. v1.3 candidates: mypy/pyright for Python type errors; DefectDojo for trend dashboards; Jenkins shared-library step.

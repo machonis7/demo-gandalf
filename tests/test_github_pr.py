@@ -89,6 +89,12 @@ class PublishTest(unittest.TestCase):
         with mock.patch.object(github_pr, "GitHub", return_value=self.github):
             return github_pr.publish("o/r", 5, COMMIT, self.reports, "https://report", limit)
 
+    def test_publish_from_the_command_line(self):
+        with mock.patch.object(github_pr, "publish", return_value="done") as publish, \
+                mock.patch.dict(os.environ, {"GITHUB_REPOSITORY": "o/r"}):
+            github_pr.main(["publish", str(self.reports), "--pr", "5", "--commit", COMMIT, "--line-comments", "0"])
+        publish.assert_called_once_with("o/r", 5, COMMIT, self.reports, "", 0)
+
     def test_second_push_updates_instead_of_repeating(self):
         self.publish([problem(1), problem(2)])
         self.assertEqual((len(self.github.issue), len(self.github.review)), (1, 2))

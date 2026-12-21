@@ -1,0 +1,10 @@
+# The two suites of codeql.sh without three experimental queries that did not finish on ImageMagick in 70 minutes.
+- import: codeql-suites/cpp-security-and-quality.qls
+  from: codeql/cpp-queries
+- import: codeql-suites/cpp-security-experimental.qls
+  from: codeql/cpp-queries
+- exclude:
+    id:
+      - cpp/call-to-function-without-wrapper
+      - cpp/experimental-double-free
+      - cpp/double-release

@@ -16,8 +16,12 @@ For developers and repository owners. Maintaining the scanner itself: [MAINTENAN
 
 ## Onboarding a repository
 
-1. Copy [`templates/static-analysis.yml`](../templates/static-analysis.yml) to `.github/workflows/static-analysis.yml`.
-   Pull requests get the blocking gate; pushes to `main` and a nightly run produce a report-only full scan.
+1. Copy [`templates/static-analysis.yml`](../templates/static-analysis.yml) to `.github/workflows/static-analysis.yml`
+   and [`templates/gandalf-accept.yml`](../templates/gandalf-accept.yml) to `.github/workflows/gandalf-accept.yml`
+   with `scan-workflow: static-analysis.yml` (uncomment the `with:` lines). Pull requests get the blocking gate and one
+   Gandalf comment; pushes to `main` and a nightly run produce a report-only full scan. Debian packages built on a
+   builder use [`templates/gandalf-package.yml`](../templates/gandalf-package.yml) instead, see
+   [Debian packages](#debian-packages-cligandalf).
 2. Open a pull request with that file. The first run shows how noisy the repository is.
    Optional: run the [False-Positive Benchmark](../.github/workflows/benchmark.yml) with `repository: owner/name`
    for a full report before enabling the gate.
@@ -35,8 +39,8 @@ Only code changed by a pull request is judged, so existing technical debt never 
 
 | Where | What you see |
 |---|---|
-| PR → **Conversation**, checks list | One check per tool (`clang-tidy`, `ruff`, `gitleaks`, …) plus the gate `static-analysis / Gandalf`. Red = blocking findings. *Details* opens the tool's findings. |
-| PR → **Files changed** | Annotations on the affected lines. *Failure* blocks; *notice* is advisory. |
+| PR → **Conversation** | The Gandalf comment, updated on every scan: result, blocking problems with their ids for `/gandalf accept`, ready `.gandalf.yml` entries. The check `static-analysis / Gandalf` is red when something blocks. |
+| PR → **Files changed** | Comments on changed lines for new problems (`line-comments`, 10 per scan), closed when the problem is gone. With `reviewdog-reporter: github-pr-check` also one check per tool with annotations. |
 | Workflow run → **Summary** | Gate result, table per tool (findings in scanned files / new in this change / blocking), list of blocking findings with file and line, scanner version and configuration used. |
 | Workflow run → **Artifacts** → `sarif-reports` | SARIF per tool (filtered to the change), `full/` (unfiltered), `summary.md`. Open with any SARIF viewer (e.g. the VS Code *SARIF Viewer* extension). |
 | **Security → Code scanning** | Only with `upload-code-scanning: true` on public repositories or with GitHub Code Security. |
@@ -74,8 +78,8 @@ scope before adopting this change, as the file replaces Opengrep's built-in igno
 
 ## Suppressing findings
 
-Comment on the pull request with the id of the finding and the reason (package scans, see
-[`templates/gandalf-accept.yml`](../templates/gandalf-accept.yml)):
+Comment on the pull request with the id of the finding and the reason (needs
+[`templates/gandalf-accept.yml`](../templates/gandalf-accept.yml) in the repository):
 
 ```
 /gandalf accept f98b5b -- only the base class part is moved
@@ -241,8 +245,9 @@ Native tool configuration in the repository is respected as well: `.clang-tidy`,
 rules), `vulture_whitelist.py`.
 
 Reusable workflow inputs: `image`, `scan-scope` (`lines`/`files`/`full`), `gate-levels`, `fail-on-duplication`,
-`enable-misra`, `reviewdog-reporter` (`github-pr-check`/`github-pr-review`/`none`), `upload-code-scanning`,
-`extra-env`, `timeout-minutes`.
+`enable-misra`, `pull-request` (scan this pull request, as `/gandalf accept` does), `line-comments` (`0`: only the
+Gandalf comment), `reviewdog-reporter` (`none` by default, `github-pr-check`/`github-pr-review` add reviewdog
+annotations), `upload-code-scanning`, `extra-env`, `timeout-minutes`.
 
 ## C/C++ projects with a real build
 

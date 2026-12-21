@@ -58,7 +58,7 @@ jobs:
 
       - name: Full scan (report only)
         env:
-          IMAGE: ${{ inputs.image || format('ghcr.io/{0}/gandalf:1', github.repository_owner) }}
+          IMAGE: ${{ inputs.image || format('ghcr.io/{0}/demo-gandalf:1', github.repository_owner) }}
         run: |
           git rev-parse HEAD > commit.txt
           start=$(date +%s)

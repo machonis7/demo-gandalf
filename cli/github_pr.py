@@ -1,3 +1,4 @@
+#!/usr/bin/env python3
 """Gandalf in GitHub pull requests: `gandalf publish` and the comment command `/gandalf accept`.
 
 Uses only the REST API with a normal token (no GitHub Code Security), so it also works outside GitHub Actions.
@@ -7,10 +8,12 @@ Environment: GH_TOKEN, GITHUB_API_URL (GitHub Enterprise Server), GANDALF_BOT (l
 
 from __future__ import annotations
 
+import argparse
 import base64
 import json
 import os
 import re
+import sys
 import time
 import urllib.error
 import urllib.parse
@@ -397,8 +400,23 @@ def commit_acceptance(github: GitHub, number: int, body: str, user: str) -> Tupl
     raise GitHubError("unreachable")
 
 
-def main() -> int:
-    """Entry point of .github/workflows/accept.yml; everything comes from the environment, nothing through a shell."""
+def main(argv: Optional[List[str]] = None) -> int:
+    """Entry point of .github/workflows/accept.yml; everything comes from the environment, nothing through a shell.
+
+    `github_pr.py publish REPORTS --pr N --commit SHA` publishes a scan made without cli/gandalf (scan.yml).
+    """
+    argv = sys.argv[1:] if argv is None else argv
+    if argv[:1] == ["publish"]:
+        parser = argparse.ArgumentParser(prog="github_pr.py publish")
+        parser.add_argument("reports", type=Path)
+        parser.add_argument("--repo", default=os.environ.get("GITHUB_REPOSITORY", ""))
+        parser.add_argument("--pr", type=int, required=True)
+        parser.add_argument("--commit", required=True)
+        parser.add_argument("--report-url", default="")
+        parser.add_argument("--line-comments", type=int, default=10)
+        args = parser.parse_args(argv[1:])
+        print("Publishing: " + publish(args.repo, args.pr, args.commit, args.reports, args.report_url, args.line_comments))
+        return 0
     env = os.environ
     print(accept(env["GITHUB_REPOSITORY"], int(env["PR_NUMBER"]), int(env["COMMENT_ID"]), env["COMMENT_BODY"],
                  env["COMMENT_USER"], env.get("SCAN_WORKFLOW", "")))

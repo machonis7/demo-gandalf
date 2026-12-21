@@ -1,5 +1,7 @@
-# Copy to .github/workflows/static-analysis.yml in the repository to onboard.
-#   - pull requests: only new findings, blocking (required check "static-analysis / Gandalf")
+# Copy to .github/workflows/static-analysis.yml of a repository without a package build (Python, Bash, C/C++ without
+# a compile database). Together with gandalf-accept.yml (scan-workflow: static-analysis.yml) a false positive is
+# accepted with a pull request comment.
+#   - pull requests: only new findings, blocking (required check "static-analysis / Gandalf"), one Gandalf comment
 #   - main + nightly: full scan in report-only mode (technical debt overview, SARIF artifacts)
 name: Static Analysis
 
@@ -11,15 +13,20 @@ on:
   schedule:
     - cron: "0 3 * * 1-5"
   workflow_dispatch:
+    inputs:
+      pull-request:
+        description: Pull request number (empty = whole repository); /gandalf accept starts the scan this way
+        type: string
+        default: ""
 
 permissions:
   contents: read
-  pull-requests: write   # reviewdog review comments
-  checks: write          # reviewdog check annotations
+  pull-requests: write   # Gandalf comment and comments on changed lines
 
 jobs:
   static-analysis:
     uses: machonis7/demo-gandalf/.github/workflows/scan.yml@v1
     with:
+      pull-request: ${{ inputs.pull-request || '' }}
       # Never fail main/nightly runs: they report existing debt, the PR gate prevents new debt.
-      gate-levels: ${{ github.event_name == 'pull_request' && '' || 'none' }}
+      gate-levels: ${{ (github.event_name == 'pull_request' || inputs.pull-request != '') && '' || 'none' }}

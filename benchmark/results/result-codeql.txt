@@ -1,0 +1,52 @@
+
+== jq: 124 findings in the vulnerable version, 0 of them gone after the patches
+  usable: 15, nothing: 10, near only: 5
+
+== expat: 51 findings in the vulnerable version, 2 of them gone after the patches
+  usable: 29, nothing: 29, no source change: 4
+
+== tiff: 342 findings in the vulnerable version, 1 of them gone after the patches
+  usable: 16, nothing: 13, no source change: 3, near only: 3
+
+== imagemagick: 4716 findings in the vulnerable version, 46 of them gone after the patches
+  CVE-2026-102635: note
+      note    coders/gif.c:1169 codeql/cpp/declaration-hides-variable: 'Variable magick hides another variable of the same name (on [line 1021](1)).'
+  CVE-2026-106579: note
+      note    magick/constitute.c:424 codeql/cpp/too-many-format-arguments: 'Format for ThrowMagickException (in a macro expansion) expects 1 arguments but given 3'
+  CVE-2026-106580: note
+      note    coders/cut.c:642 codeql/cpp/equality-on-floats: 'Equality checks on floating point values can yield unexpected results.'
+      note    coders/cut.c:641 codeql/cpp/equality-on-floats: 'Equality checks on floating point values can yield unexpected results.'
+      note    coders/cut.c:640 codeql/cpp/equality-on-floats: 'Equality checks on floating point values can yield unexpected results.'
+  CVE-2026-107210: warning
+      warning coders/mat.c:490 codeql/cpp/poorly-documented-function: 'Poorly documented function: fewer than 2% comments for a function of 112 lines.'
+      note    coders/mat.c:548 codeql/cpp/commented-out-code: 'This comment appears to contain commented-out code.'
+  CVE-2026-109264: note
+      note    coders/psd.c:1588 codeql/cpp/unused-static-function: 'Static function CheckMergedImageAlpha is unreachable'
+      note    magick/token.c:408 codeql/cpp/long-switch: 'Switch has at least one case that is too long: [91 (70 lines)](1).\nSwitch has at least one case that is too lo'
+  CVE-2026-130659: note
+      note    coders/gif.c:1169 codeql/cpp/declaration-hides-variable: 'Variable magick hides another variable of the same name (on [line 1021](1)).'
+  CVE-2026-86424: warning
+      warning magick/delegate.c:1944 codeql/cpp/path-injection: 'This argument to a file access function is derived from [user input (buffer read by read)](1) and then passed '
+      warning magick/delegate.c:1948 codeql/cpp/path-injection: 'This argument to a file access function is derived from [user input (buffer read by read)](1) and then passed '
+      warning magick/policy-private.h:63 codeql/cpp/constant-comparison: 'Comparison is always false because ... + ... <= 1.'
+  CVE-2026-93586: error
+      error   magick/blob.c:459 codeql/cpp/inconsistent-null-check: 'The result of this call to AcquireMagickMemory is not checked for null, but 99% of calls to AcquireMagickMemor'
+      note    magick/blob.c:2730 codeql/cpp/declaration-hides-parameter: "Local variable 'mode' hides a [parameter of the same name](1)."
+  GHSA-pp97-v3gv: warning
+      warning magick/property.c:1760 codeql/cpp/poorly-documented-function: 'Poorly documented function: fewer than 2% comments for a function of 103 lines.'
+  usable: 73, nothing: 49, near only: 15, note: 5, no source change: 4, warning: 3, error: 1
+
+TOTAL {'usable': 133, 'nothing': 101, 'near only': 23, 'no source change': 11, 'note': 5, 'warning': 3, 'error': 1}
+
+Rules that noticed a patched defect (number of CVEs):
+    2 note    codeql/cpp/declaration-hides-variable
+    2 warning codeql/cpp/poorly-documented-function
+    1 note    codeql/cpp/too-many-format-arguments
+    1 note    codeql/cpp/equality-on-floats
+    1 note    codeql/cpp/commented-out-code
+    1 note    codeql/cpp/long-switch
+    1 note    codeql/cpp/unused-static-function
+    1 warning codeql/cpp/constant-comparison
+    1 warning codeql/cpp/path-injection
+    1 error   codeql/cpp/inconsistent-null-check
+    1 note    codeql/cpp/declaration-hides-parameter

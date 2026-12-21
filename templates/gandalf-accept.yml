@@ -1,4 +1,4 @@
-# Copy to .github/workflows/gandalf-accept.yml of a Debian package repository.
+# Copy to .github/workflows/gandalf-accept.yml of the repository.
 # Lets people with write access accept a finding with a pull request comment: /gandalf accept <id> -- <reason>
 name: Gandalf accept
 
@@ -15,3 +15,7 @@ jobs:
   accept:
     if: github.event.issue.pull_request != null && startsWith(github.event.comment.body, '/gandalf')
     uses: machonis7/demo-gandalf/.github/workflows/accept.yml@main
+    # The workflow that scans pull requests: gandalf.yml (templates/gandalf-package.yml, the default) or
+    # static-analysis.yml (templates/static-analysis.yml).
+    # with:
+    #   scan-workflow: static-analysis.yml
