@@ -111,7 +111,9 @@ suppressions:
 * A null pointer that clang can only reach by assuming that an `assert`-like macro failed is a warning: write
   `assert(p != nullptr)` where the code guarantees it, and the finding does not block.
 * Findings of several tools about one defect (same file, at most 3 lines apart, same kind, same variable) are shown as
-  one problem; the other rules and lines are listed with it.
+  one problem; the other rules and lines are listed with it. Two variables on one line are two problems.
+* Python syntax errors in one file are one problem, led by the first: the others usually follow from it. A stack
+  address kept in a global variable is one problem, though clang reports it at every `return`.
 
 Inline suppressions of the tools keep working:
 

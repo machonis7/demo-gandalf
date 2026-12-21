@@ -288,11 +288,11 @@ class PolicyTest(unittest.TestCase):
                 self.assertNotIn("fixed", data)
                 self.assertNotIn("new", data)
 
-    def test_repeated_syntax_errors_point_to_first_diagnostic_without_hiding_results(self):
+    def test_repeated_syntax_errors_are_one_problem_led_by_the_first(self):
         self.write("ruff", [result("sample.py", i, "invalid-syntax") for i in (18, 3)])
-        _, summary = self.run_policy("gate", "--scope", "full", "--mode", "report")
-        self.assertIn("Start with `sample.py:3`", summary)
-        self.assertEqual(len(json.loads((self.reports / "problems.json").read_text())), 2)
+        self.run_policy("gate", "--scope", "full", "--mode", "report")
+        problems = json.loads((self.reports / "problems.json").read_text())
+        self.assertEqual([(p["line"], len(p["also"])) for p in problems], [(3, 1)])
 
     def test_passed_scan_distinguishes_coverage_limits_from_failures(self):
         self.listing.write_text("compile-db\tother.cpp\tnot built\n"
@@ -465,6 +465,18 @@ class PolicyTest(unittest.TestCase):
         self.write("cppcheck", same)
         self.run_policy("suppress", "--config", "missing")
         self.assertEqual(len(policy.group_problems((f, "block") for f in self.findings("cppcheck"))), 1)
+
+    def test_one_defect_reported_across_a_file_is_one_problem(self):
+        (self.ws / "old.py").write_text("".join(f"line{i}\n" for i in range(60)))
+        self.write("ruff", [result("old.py", n, "invalid-syntax", text="unindent does not match") for n in (5, 30, 55)])
+        escape = "Address of stack memory associated with local variable '{}' is still referred to by the global variable '{}'"
+        self.write("clang-tidy", [result("m.cpp", n, "clang-analyzer-core.StackAddressEscape", text=escape.format(v, g))
+                                  for n in (10, 40) for v, g in (("exp", "gExp"), ("imp", "gImp"))])
+        self.run_policy("suppress", "--config", "missing")
+        syntax = policy.group_problems((f, "block") for f in self.findings("ruff"))
+        self.assertEqual([len(p.findings) for p in syntax], [3])
+        escapes = policy.group_problems((f, "block") for f in self.findings("clang-tidy"))
+        self.assertEqual(sorted(len(p.findings) for p in escapes), [2, 2])
 
     def test_entry_for_a_file_outside_the_build_is_not_stale(self):
         entry = {"rule": "clang-tidy/x", "path": "t.cpp", "fingerprint": "f", "reason": "checked: never here"}

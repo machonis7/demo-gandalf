@@ -9,3 +9,4 @@
 /.gitleaksignore            @org/appsec
 /.opengrep/                 @org/appsec
 /vulture_whitelist.py       @org/appsec
+/.gandalf.yml               @org/appsec   # accepted findings: /gandalf accept commits here

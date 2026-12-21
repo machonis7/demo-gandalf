@@ -454,7 +454,14 @@ def names_in(finding: Finding) -> Set[str]:
     return {match[2] for match in QUOTED_NAME_RE.finditer(finding.message)} | set(CPPCHECK_NAME_RE.findall(finding.message))
 
 
+# One defect reported at many lines of a file: later syntax errors follow from the first one, and an escaping stack
+# address is reported at every return. The second needs the same message, which names both variables.
+WHOLE_FILE_RULES = {"ruff/invalid-syntax": False, "clang-tidy/clang-analyzer-core.StackAddressEscape": True}
+
+
 def same_problem(first: Finding, second: Finding) -> bool:
+    if first.location[0] == second.location[0] and first.rule == second.rule and first.rule in WHOLE_FILE_RULES:
+        return not WHOLE_FILE_RULES[first.rule] or first.message == second.message
     distance = abs(first.location[1] - second.location[1])
     if first.location[0] != second.location[0] or distance > NEARBY_LINES or problem_kind(first) != problem_kind(second):
         return False
@@ -700,15 +707,6 @@ def debt_section(findings: List[Finding], max_rules: int = 25) -> List[str]:
         lines.append(f"| {rule} | {len(items)} | {len({f.location[0] for f in items})} | `{uri}:{line}` |")
     if len(ordered) > max_rules:
         lines.append(f"| … {len(ordered) - max_rules} more rules | {sum(len(i) for _, i in ordered[max_rules:])} | | |")
-    syntax = groups.get("ruff/invalid-syntax", [])
-    first = {}
-    for finding in syntax:
-        uri, line = finding.location
-        first[uri] = min(first.get(uri, line), line)
-    if len(syntax) > len(first):
-        examples = ", ".join(f"`{path}:{line}`" for path, line in sorted(first.items())[:5])
-        lines += ["", "Python syntax errors can cause follow-on diagnostics. Check the first error in each file "
-                  f"and rerun Ruff. Start with {examples}."]
     return lines
 
 
