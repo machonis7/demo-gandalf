@@ -78,9 +78,13 @@ Comment on the pull request with the id of the finding and the reason (package s
 [`templates/gandalf-accept.yml`](../templates/gandalf-accept.yml)):
 
 ```
-/gandalf accept f98b5b only the base class part is moved
-/gandalf accept f98b5b 71ac74 both values are checked by the caller
+/gandalf accept f98b5b -- only the base class part is moved
+/gandalf accept f98b5b 71ac74 -- both values are checked by the caller
 ```
+
+`--` separates the ids from the reason; without it the reason starts at the first word that is not an id. An unknown id
+rejects the whole command, and so does a report of an older commit: wait for the scan of the last one. The ids are in
+the summary and on every card of `report.html`, which can be searched by id.
 
 The bot commits the entry to `.gandalf.yml` on the pull request branch and starts the scan again, so the reason is part
 of the review. Run `git pull` before the next push. Only people with write access can do this; in pull requests from

@@ -1,5 +1,5 @@
 # Copy to .github/workflows/gandalf-accept.yml of a Debian package repository.
-# Lets people with write access accept a finding with a pull request comment: /gandalf accept <id> <reason>
+# Lets people with write access accept a finding with a pull request comment: /gandalf accept <id> -- <reason>
 name: Gandalf accept
 
 on:

@@ -20,6 +20,7 @@ from typing import Any, Dict, Iterator, List, Optional, Set, Tuple
 
 SUMMARY_MARK = "<!-- gandalf-report -->"
 DATA_RE = re.compile(r"<!-- gandalf-data:([A-Za-z0-9+/=]*) -->")
+HEAD_RE = re.compile(r"<!-- gandalf-head:([0-9a-f]{40}) -->")
 COMMENT_RE = re.compile(r"^<!-- gandalf:(?P<key>\S+) (?P<state>open|closed) -->")
 HUNK_RE = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@")
 ID_RE = re.compile(r"^[0-9a-f]{6}(:\d+)?$")
@@ -28,7 +29,7 @@ MAX_SUMMARY = 45000  # GitHub accepts 65536 characters, the data block needs the
 MAX_DATA_PROBLEMS = 60
 MIN_REASON, MAX_REASON = 10, 500
 CONFIG = ".gandalf.yml"
-USAGE = "Usage: `/gandalf accept <id> [<id> ...] <why this is not a defect>`"
+USAGE = "Usage: `/gandalf accept <id> [<id> ...] -- <why this is not a defect>`"
 
 
 class GitHubError(Exception):
@@ -104,7 +105,7 @@ def decode_problems(body: str) -> List[Dict[str, Any]]:
 
 
 def accept_hint(problem: Dict[str, Any]) -> str:
-    return f"/gandalf accept {problem['id']} <why this is not a defect>"
+    return f"/gandalf accept {problem['id']} -- <why this is not a defect>"
 
 
 def comment_body(problem: Dict[str, Any]) -> str:
@@ -142,10 +143,11 @@ def diff_lines(patch: str) -> Set[int]:
     return lines
 
 
-def publish_summary(github: GitHub, number: int, summary: str, problems: List[Dict[str, Any]]) -> None:
+def publish_summary(github: GitHub, number: int, summary: str, problems: List[Dict[str, Any]], commit: str) -> None:
     if len(summary) > MAX_SUMMARY:
         summary = summary[:MAX_SUMMARY] + "\n\n… shortened, see the full report.\n"
-    body = "\n".join([SUMMARY_MARK, summary, encode_problems(problems)])
+    # The commit the ids belong to: `/gandalf accept` refuses them once the pull request moved on.
+    body = "\n".join([SUMMARY_MARK, summary, f"<!-- gandalf-head:{commit} -->", encode_problems(problems)])
     existing = github.summary_comment(number)
     if existing is None:
         github.call("POST", f"issues/{number}/comments", {"body": body})
@@ -217,10 +219,10 @@ def publish(repo: str, number: int, commit: str, reports: Path, report_url: str,
         complete = False
     summary = summary_file.read_text(encoding="utf-8")
     if any(p["state"] in OPEN_STATES and not p["secret"] for p in problems):
-        summary += "\nAccept a finding: comment `/gandalf accept <id> <why this is not a defect>`.\n"
+        summary += "\nAccept a finding: comment `/gandalf accept <id> -- <why this is not a defect>`.\n"
     if report_url:
         summary += f"\n[Full report (report.html, SARIF, logs)]({report_url}) · commit {commit[:7]}\n"
-    publish_summary(github, number, summary, problems)
+    publish_summary(github, number, summary, problems, commit)
     new, closed = publish_lines(github, number, commit, problems, complete, limit, skipped)
     return f"summary updated, {new} new comment(s) on lines, {closed} closed"
 
@@ -247,14 +249,19 @@ def parse_command(body: str, problems: List[Dict[str, Any]]) -> Tuple[List[Dict[
     for problem in problems:
         by_id.setdefault(problem["id"], []).append(problem)
     words = words[2:]
+    explicit = "--" in words  # ids before it, the reason after it
     chosen: List[Dict[str, Any]] = []
     while words:
         name = words[0].strip("`,")
-        # A reason may start with a word like "facade": after the first id only known ids count.
-        if name not in by_id and (chosen or not ID_RE.match(name)):
+        if name == "--":
+            words.pop(0)
+            break
+        if not explicit and not ID_RE.match(name):
             break
         if name not in by_id:
-            raise Rejected(f"No open finding `{name}` in the last report of this pull request.")
+            # A typo must not become the start of the reason while the other ids are accepted.
+            raise Rejected(f"No open finding `{plain(name)}` in the last report of this pull request, nothing was "
+                           "accepted. If the reason starts with a word like `facade`, put `--` before it.")
         if len(by_id[name]) > 1:
             raise Rejected(f"`{name}` is ambiguous, please add the entry from the summary by hand.")
         if by_id[name][0] not in chosen:
@@ -288,8 +295,9 @@ def add_entries(text: str, problems: List[Dict[str, Any]], reason: str, note: st
     item = re.search(r"^( *)- ", section, re.MULTILINE)
     indent = item.group(1) if item else "  "
     for problem in problems:
-        if f'"{problem["fingerprint"]}"' in text:
-            raise Rejected(f"`{problem['id']}` is already accepted in `{CONFIG}`.")
+        # Any quoting, and the other findings of the problem; "abc" must not match "abc:2".
+        if any(re.search(r"(?<![\w:])" + re.escape(key) + r"(?![\w:])", text) for key in (problem["fingerprint"], *problem["also"])):
+            raise Rejected(f"`{problem['id']}` is already in `{CONFIG}`. If its entry expired, update it there.")
         text += (f"{indent}# {problem['path']}:{problem['line']}, {note}\n"
                  + f"{indent}- rule: {quote(problem['rule'])}\n"
                  + f"{indent}  path: {quote(problem['path'])}\n"
@@ -310,12 +318,17 @@ def accept(repo: str, number: int, comment_id: int, body: str, user: str, workfl
         return f"rejected: {exc}"
     github.call("POST", f"issues/comments/{comment_id}/reactions", {"content": "+1"})
     branch, commit, text = answer
-    github.call("POST", f"issues/{number}/comments", {"body": text})
     if workflow:
         # The scan of a commit made with the workflow token waits for an approval: start one that does not.
-        github.call("POST", f"actions/workflows/{urllib.parse.quote(workflow)}/dispatches",
-                    {"ref": branch, "inputs": {"pull-request": str(number)}})
+        try:
+            github.call("POST", f"actions/workflows/{urllib.parse.quote(workflow)}/dispatches",
+                        {"ref": branch, "inputs": {"pull-request": str(number)}})
+        except GitHubError:
+            github.call("POST", f"issues/{number}/comments", {"body": text.replace(
+                "The scan starts again.", "The scan could not be started: start it in Actions, do not accept again.")})
+            raise
         remove_waiting_scan(github, commit, workflow)
+    github.call("POST", f"issues/{number}/comments", {"body": text})
     return "accepted"
 
 
@@ -348,6 +361,11 @@ def commit_acceptance(github: GitHub, number: int, body: str, user: str) -> Tupl
     summary = github.summary_comment(number)
     if summary is None:
         raise Rejected("There is no Gandalf report for this pull request yet.")
+    head = HEAD_RE.search(summary["body"])
+    if head and head[1] != pull["head"]["sha"]:
+        # The ids of an older commit may mean other code now.
+        raise Rejected("The report is for an older commit of this pull request. Wait for the scan of the last commit, "
+                       "then use the ids of that report. Nothing was accepted.")
     chosen, reason = parse_command(body, decode_problems(summary["body"]))
     branch = pull["head"]["ref"]
     path = f"contents/{CONFIG}"

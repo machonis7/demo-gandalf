@@ -173,8 +173,10 @@ class AcceptTest(unittest.TestCase):
         self.github = FakeGitHub()
         self.report([problem(1), problem(2, also=["beef000000000000"]), problem(3, secret=True)])
 
-    def report(self, problems, user=None):
-        self.github.issue = [{"id": 1, "user": user or BOT, "body": github_pr.SUMMARY_MARK + github_pr.encode_problems(problems)}]
+    def report(self, problems, user=None, head=COMMIT):
+        marker = f"<!-- gandalf-head:{head} -->" if head else ""
+        self.github.issue = [{"id": 1, "user": user or BOT,
+                              "body": github_pr.SUMMARY_MARK + marker + github_pr.encode_problems(problems)}]
 
     def accept(self, body):
         with mock.patch.object(github_pr, "GitHub", return_value=self.github), mock.patch.object(github_pr.time, "sleep"):
@@ -183,7 +185,7 @@ class AcceptTest(unittest.TestCase):
 
     def test_accepts_several_findings_and_starts_the_scan(self):
         self.github.conflicts = 1
-        answer = self.accept("/gandalf accept 000001, `000002` facade owns \"it\": see #7")
+        answer = self.accept("/gandalf accept 000001, `000002` -- facade owns \"it\": see #7")
         self.assertIn("git pull", answer)
         self.assertIn(("POST", "actions/workflows/gandalf.yml/dispatches",
                        {"ref": "feature/x", "inputs": {"pull-request": "5"}}), self.github.log)
@@ -196,7 +198,33 @@ class AcceptTest(unittest.TestCase):
             entries = policy.load_suppressions(path)
             self.assertEqual([e["reason"] for e in entries], ['facade owns "it": see #7'] * 2)
             self.assertEqual(entries[1]["also"], ["beef000000000000"])
-        self.assertIn("already accepted", self.accept("/gandalf accept 000001 the same one again"))
+        self.assertIn("already in", self.accept("/gandalf accept 000001 the same one again"))
+        self.github.files[".gandalf.yml"] = "version: 1\nsuppressions:\n  - fingerprint: 'beef000000000000'\n"
+        self.assertIn("already in", self.accept("/gandalf accept 000002 -- through another finding"))
+
+    def test_a_wrong_id_or_an_old_report_accepts_nothing(self):
+        for body in ("/gandalf accept 000001 000099 checked in the caller",  # a typo must not become the reason
+                     "/gandalf accept 000001 facade owns it, checked"):  # a reason that looks like an id needs --
+            with self.subTest(body):
+                self.assertIn("put `--` before it", self.accept(body))
+        self.report([problem(1)], head="b" * 40)
+        self.assertIn("older commit", self.accept("/gandalf accept 000001 -- a good long reason"))
+        self.report([problem(1)], head="")  # a report from before the marker
+        self.assertIn("in aaaaaaa", self.accept("/gandalf accept 000001 -- a good long reason"))
+        self.assertEqual(self.github.count("PUT", ""), 1)
+
+    def test_a_scan_that_cannot_start_is_reported(self):
+        call = self.github.call
+
+        def failing(method, path, body=None):
+            if path.startswith("actions/workflows/"):
+                raise github_pr.GitHubError("dispatch refused", 422)
+            return call(method, path, body)
+
+        self.github.call = failing
+        with self.assertRaises(github_pr.GitHubError):
+            self.accept("/gandalf accept 000001 -- a good long reason")
+        self.assertIn("could not be started", self.github.issue[-1]["body"])
 
     def test_only_the_waiting_scan_is_removed(self):
         def run(number, name, conclusion):

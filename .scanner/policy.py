@@ -139,10 +139,22 @@ def context_key(finding: Finding, sources: Sources) -> str:
 
 
 def add_fingerprints(findings: Iterable[Finding], sources: Sources) -> None:
-    """Identical code gets a counter (":2", ":3"), so one .gandalf.yml entry accepts exactly one finding."""
+    """Identical code gets a counter (":2", ":3"), so one .gandalf.yml entry accepts exactly one finding.
+
+    Findings about different names on the same code (`left` and `right` on one line) get the names in their
+    fingerprint instead: with a counter, fixing the first one would pass its acceptance on to the second. Other
+    fingerprints stay as they were, so existing entries keep matching.
+    """
+    ordered = sorted(findings, key=lambda f: (f.location, f.message))
+    keys = [context_key(finding, sources) for finding in ordered]
+    names: Dict[str, Set[Tuple[str, ...]]] = {}
+    for finding, key in zip(ordered, keys):
+        names.setdefault(key, set()).add(tuple(sorted(names_in(finding))))
     seen: Dict[str, int] = {}
-    for finding in sorted(findings, key=lambda f: (f.location, f.message)):
-        key = context_key(finding, sources)
+    for finding, key in zip(ordered, keys):
+        subjects = sorted(names_in(finding))
+        if len(names[key]) > 1 and subjects:
+            key = hashlib.sha256("\0".join([key, *subjects]).encode()).hexdigest()[:16]
         seen[key] = seen.get(key, 0) + 1
         value = key if seen[key] == 1 else f"{key}:{seen[key]}"
         finding.result.setdefault("partialFingerprints", {})[FINGERPRINT_KEY] = value
@@ -153,8 +165,20 @@ def load_suppressions(path: Path) -> List[Dict[str, Any]]:
         return []
     import yaml  # only needed when the repository has a .gandalf.yml
 
+    class UniqueKeys(yaml.SafeLoader):
+        """A second `suppressions:` would silently replace the first list."""
+
+        def construct_mapping(self, node: Any, deep: bool = False) -> Any:
+            seen: Set[Any] = set()
+            for key_node, _ in node.value:
+                key = self.construct_object(key_node, deep=deep)
+                if key in seen:
+                    raise ConfigError(f"{path.name}:{key_node.start_mark.line + 1}: '{key}' appears twice")
+                seen.add(key)
+            return super().construct_mapping(node, deep=deep)
+
     try:
-        data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+        data = yaml.load(path.read_text(encoding="utf-8"), Loader=UniqueKeys) or {}  # noqa: S506 (a SafeLoader)
     except (yaml.YAMLError, UnicodeDecodeError) as exc:
         raise ConfigError(f"{path.name}: not valid YAML: {exc}") from exc
     if not isinstance(data, dict):
@@ -225,7 +249,7 @@ def apply_suppressions(findings: List[Finding], entries: List[Dict[str, Any]], t
                 finding.result["suppressions"] = [
                     {"kind": "external", "status": "accepted", "justification": entry["reason"]}]
             status = "active"
-        elif full_scan and (tool, entry["path"]) not in not_analyzed and (tool, "(all files)") not in not_analyzed:
+        elif full_scan and covered(not_analyzed, tool, entry["path"]):
             status = "stale"
         else:
             status = "unverified"
@@ -254,7 +278,7 @@ def cmd_suppress(args: argparse.Namespace) -> int:
     reports = list(read_reports(report_dir))
     findings = [f for path, data in reports for f in load_findings(data, path.stem)]
     add_fingerprints(findings, Sources(Path(args.workspace)))
-    skipped = {(tool, uri) for tool, uri, _ in ts.read_not_analyzed(Path(args.not_analyzed))}
+    skipped = missing_coverage(ts.read_not_analyzed(Path(args.not_analyzed)))
     status = apply_suppressions(findings, entries, datetime.date.today(), skipped, args.scope == "full")
     for path, data in reports:
         ts.write_sarif(path, data)
@@ -396,8 +420,8 @@ PROBLEM_KINDS = [(kind, re.compile(pattern, re.IGNORECASE)) for kind, pattern in
     ("uninit", r"uninitiali[sz]ed|garbage value|uninitvar|uninitdata"),
     ("shell syntax", r"^shellcheck/SC10\d\d "),
 )]
-QUOTED_NAME_RE = re.compile(r"'([A-Za-z_][\w.:>-]*)'")
-CPPCHECK_NAME_RE = re.compile(r":\s([A-Za-z_][\w.:>-]*)$")
+QUOTED_NAME_RE = re.compile(r"(['`])([^\W\d][\w.:>-]*)\1")
+CPPCHECK_NAME_RE = re.compile(r":\s([^\W\d][\w.:>-]*)$")
 TOOL_ORDER = ("gitleaks", "clang-tidy", "cppcheck", "opengrep")
 NEARBY_LINES = 3
 # Steps that only repeat the control flow; the ones left explain the values.
@@ -427,7 +451,7 @@ def problem_kind(finding: Finding) -> str:
 
 
 def names_in(finding: Finding) -> Set[str]:
-    return set(QUOTED_NAME_RE.findall(finding.message)) | set(CPPCHECK_NAME_RE.findall(finding.message))
+    return {match[2] for match in QUOTED_NAME_RE.finditer(finding.message)} | set(CPPCHECK_NAME_RE.findall(finding.message))
 
 
 def same_problem(first: Finding, second: Finding) -> bool:
@@ -435,7 +459,7 @@ def same_problem(first: Finding, second: Finding) -> bool:
     if first.location[0] != second.location[0] or distance > NEARBY_LINES or problem_kind(first) != problem_kind(second):
         return False
     names, others = names_in(first), names_in(second)
-    return distance == 0 or not names or not others or bool(names & others)
+    return not names or not others or bool(names & others)
 
 
 def group_problems(decided: Iterable[Tuple[Finding, str]]) -> List[Problem]:
@@ -448,7 +472,7 @@ def group_problems(decided: Iterable[Tuple[Finding, str]]) -> List[Problem]:
         siblings = by_file.setdefault((finding.location[0], state == "suppressed"), [])
         group = None if finding.tool in SECRET_TOOLS else next(
             (g for g in reversed(siblings) if g[0][0].tool not in SECRET_TOOLS
-             and same_problem(g[0][0], finding) and same_problem(g[-1][0], finding)), None)
+             and all(same_problem(member, finding) for member, _ in g)), None)
         if group is None:
             group = []
             siblings.append(group)
@@ -545,7 +569,9 @@ def read_baseline(base_dir: Path) -> Tuple[List[Dict[str, Any]], Dict[str, Any]]
 def missing_coverage(entries: List[Tuple[str, str, str]]) -> Set[Tuple[str, str]]:
     """Check the relevant tool only. Other checks can cover the same file."""
     skipped = set()
-    for tool, uri, _ in entries:
+    for tool, uri, reason in entries:
+        if reason.endswith(ts.PARTLY_PARSED):
+            continue  # the rest of the file was analyzed
         if tool == "compile-db":
             skipped.update({("clang-tidy", uri), ("cppcheck", uri)})
         elif uri in ("(all files)", "(flows between files)"):
@@ -935,7 +961,7 @@ b.block{color:#c62828}b.would-block{color:#b26a00}b.suppressed{color:var(--dim)}
 code,pre{font:12px/1.5 ui-monospace,monospace}pre{overflow:auto;padding:8px;border:1px solid var(--line)}
 mark{display:inline-block;min-width:100%;background:#f9a82540;color:inherit}.dim{color:var(--dim)}table{border-collapse:collapse}td,th{padding:2px 12px 2px 0;text-align:left}
 </style></head><body><header><h1>__TITLE__</h1><p id="meta"></p></header>
-<form onsubmit="return false"><input id="q" placeholder="Filter by file, rule or message" aria-label="Filter">
+<form onsubmit="return false"><input id="q" placeholder="Filter by id, file, rule, message or reason" aria-label="Filter">
 <select id="state" aria-label="State"></select><select id="tool" aria-label="Tool"></select>
 <select id="level" aria-label="Level"></select></form><p id="count" class="dim"></p><main id="list"></main>
 <button id="more" hidden>Show more</button><section id="extra"></section>
@@ -949,10 +975,10 @@ fill('state','All states',Object.keys(STATE),STATE);fill('tool','All tools',[...
 fill('level','All levels',['error','warning','note']);
 let shown=200;
 function draw(){const q=$('q').value.toLowerCase(),pick=(id,v)=>$(id).value==='*'||$(id).value===v;
-const rows=D.findings.filter(f=>pick('state',f.state)&&pick('tool',f.tool)&&pick('level',f.level)&&(!q||(f.path+' '+f.rule+' '+f.message).toLowerCase().includes(q)));
+const rows=D.findings.filter(f=>pick('state',f.state)&&pick('tool',f.tool)&&pick('level',f.level)&&(!q||[f.id,f.path,f.rule,f.message,f.reason].join(' ').toLowerCase().includes(q)));
 $('count').textContent=rows.length+' of '+D.findings.length+' findings';$('list').replaceChildren(...rows.slice(0,shown).map(row));
 $('more').hidden=rows.length<=shown}
-function row(f){const d=el('details'),s=el('summary');s.append(el('b',f.state,f.state?STATE[f.state]:f.level),' ',el('code','',f.path+':'+f.line),' ',el('span','dim',f.rule),' ',f.message);
+function row(f){const d=el('details'),s=el('summary');s.append(el('b',f.state,f.state?STATE[f.state]:f.level),' ',...(f.id?[el('code','',f.id),' ']:[]),el('code','',f.path+':'+f.line),' ',el('span','dim',f.rule),' ',f.message);
 d.append(s);d.ontoggle=()=>{if(d.dataset.open)return;d.dataset.open=1;
 if(f.reason)d.append(el('p','','Accepted: '+f.reason));
 if(f.code){const p=el('pre');f.code.forEach((t,i)=>{const n=f.first+i;p.append(el(n===f.line?'mark':'span','',String(n).padStart(6)+'  '+t),'\\n')});d.append(p)}
@@ -994,6 +1020,7 @@ def cmd_html(args: argparse.Namespace) -> int:
             first = max(1, line - 3)
             item.update(first=first, code=[text[:300] for text in sources.lines(uri)[first - 1: line + 3]])
             if state in ("block", "would-block"):
+                item["id"] = problem.id
                 item["yaml"] = "\n".join(yaml_entry(problem))
         items.append(item)
     items.sort(key=lambda i: (order[i["state"]], levels.get(i["level"], 2), i["path"], i["line"]))

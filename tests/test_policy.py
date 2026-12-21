@@ -135,7 +135,8 @@ class PolicyTest(unittest.TestCase):
         self.assertEqual(self.run_policy("gate", "--mode", "shadow", "--health", "warn")[0], 0)
         self.assertEqual(json.loads((self.reports / "result.json").read_text())["analysis_health"], "incomplete")
         entry = {"rule": "ruff/F821", "path": "app.py", "fingerprint": "a1"}
-        status = policy.apply_suppressions([], [entry], datetime.date.today(), {("ruff", "(all files)")}, True)
+        skipped = policy.missing_coverage([("ruff", "(all files)", "exited with code 2")])
+        status = policy.apply_suppressions([], [entry], datetime.date.today(), skipped, True)
         self.assertEqual(status[0]["status"], "unverified")
 
     def test_shadow_mode_blocks_enforced_rules_only(self):
@@ -443,6 +444,40 @@ class PolicyTest(unittest.TestCase):
         git("checkout", "-q", "pr")
         git("rebase", "-q", "main")
         self.assertNotIn("New in unchanged code", self.run_policy(*scan, "i1")[1])
+
+    def test_different_names_on_one_line_are_separate_problems(self):
+        (self.ws / "t.py").write_text("x = 1\nprint(left, right)\ny = 2\n")
+        names = ("left", "right")
+        self.write("ruff", [result("t.py", 2, "F821", text=f"Undefined name `{n}`") for n in names])
+        self.run_policy("suppress", "--config", "missing")
+        both = self.findings("ruff")
+        self.assertEqual(len(policy.group_problems((f, "block") for f in both)), 2)
+        self.write("ruff", [result("t.py", 2, "F821", text="Undefined name `right`")])
+        self.run_policy("suppress", "--config", "missing")
+        alone = self.findings("ruff")[0]
+        # Fixing `left` gives `right` neither the fingerprint of `left` nor its acceptance.
+        left = next(f for f in both if "left" in f.message)
+        self.assertNotEqual(alone.fingerprint, left.fingerprint)
+        # A finding alone on its code keeps the fingerprint it always had, so existing entries still match.
+        self.assertEqual(alone.fingerprint, policy.context_key(alone, policy.Sources(self.ws)))
+        same = [result("a.cpp", 2, "nullPointer", text="Null pointer dereference: p"),
+                result("a.cpp", 2, "nullPointerRedundantCheck", text="Either the condition is redundant or there is possible null pointer dereference: p")]
+        self.write("cppcheck", same)
+        self.run_policy("suppress", "--config", "missing")
+        self.assertEqual(len(policy.group_problems((f, "block") for f in self.findings("cppcheck"))), 1)
+
+    def test_entry_for_a_file_outside_the_build_is_not_stale(self):
+        entry = {"rule": "clang-tidy/x", "path": "t.cpp", "fingerprint": "f", "reason": "checked: never here"}
+        skipped = policy.missing_coverage([("compile-db", "t.cpp", "not built")])
+        self.assertEqual(policy.apply_suppressions([], [entry], datetime.date.today(), skipped, True)[0]["status"], "unverified")
+        self.assertEqual(policy.apply_suppressions([], [entry], datetime.date.today(), set(), True)[0]["status"], "stale")
+
+    @unittest.skipUnless(HAS_YAML, "PyYAML not installed")
+    def test_duplicate_keys_are_rejected(self):
+        config = self.ws / ".gandalf.yml"
+        config.write_text("version: 1\nsuppressions: []\nsuppressions: []\n")
+        with self.assertRaisesRegex(policy.ConfigError, ":3: 'suppressions' appears twice"):
+            policy.load_suppressions(config)
 
     def test_html_script_is_valid_javascript(self):
         script = policy.HTML_TEMPLATE.rsplit("<script>", 1)[1].split("</script>")[0]
