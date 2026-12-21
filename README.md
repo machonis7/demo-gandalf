@@ -20,6 +20,7 @@ GitHub Actions workflow, SARIF 2.1.0 output; runs the same way in Jenkins or loc
 | [docs/MAINTENANCE.md](docs/MAINTENANCE.md) | Scanner owners: updating tools and rules, releasing, build pipeline |
 | [docs/EVALUATION.md](docs/EVALUATION.md) | Decision record: tool comparison, coverage, false-positive benchmark |
 | [docs/CODEQL-COMPARISON.md](docs/CODEQL-COMPARISON.md) | Gandalf and CodeQL on 133 known vulnerabilities of four Debian packages |
+| [docs/PORTING.md](docs/PORTING.md) | Moving the demo into production: contracts, build tool integration, rollout, verification |
 
 ## Quick start
 
