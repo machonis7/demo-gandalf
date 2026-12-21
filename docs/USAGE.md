@@ -110,6 +110,8 @@ suppressions:
 * Accepted findings stay in the SARIF reports (`suppressions`) and in `report.html`.
 * A null pointer that clang can only reach by assuming that an `assert`-like macro failed is a warning: write
   `assert(p != nullptr)` where the code guarantees it, and the finding does not block.
+* A "Potential memory leak" whose memory only `std::function` or `boost::function` allocated is a warning: the analyzer
+  does not follow how they free the stored callable. A leak of memory allocated in the project's code still blocks.
 * Findings of several tools about one defect (same file, at most 3 lines apart, same kind, same variable) are shown as
   one problem; the other rules and lines are listed with it. Two variables on one line are two problems.
 * Python syntax errors in one file are one problem, led by the first: the others usually follow from it. A stack

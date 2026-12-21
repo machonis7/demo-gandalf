@@ -35,6 +35,9 @@ CLANG_TIDY_RE = re.compile(
 CLANG_NOTE_RE = re.compile(r"^(?P<file>.+?):(?P<line>\d+):(?P<col>\d+):\s+note:\s+(?P<message>.+?)\s*$")
 # Assertion handlers that return (assimp: ai_assert) look to the analyzer like a program that continues after the check.
 ASSERT_CALL_RE = re.compile(r"\b\w*assert\w*\s*\(", re.IGNORECASE)
+# The analyzer does not follow how std::function and boost::function free the callable they store.
+FUNCTION_WRAPPER_RE = re.compile(r"(^|/)(bits/std_function\.h|boost/function/[^/]+\.hpp)$")
+ALLOCATED_RE = re.compile(r"\b(allocated|allocates)\b", re.IGNORECASE)
 ASSUMED_NULL_RE = re.compile(r"^Assuming .*\b(is null|is equal to null|value is null|condition is false|is false)\b")
 MAX_PATH_STEPS = 60
 # Integer conversions behind real overflows: sizes cut to a signed type, products computed in a narrow type.
@@ -269,9 +272,21 @@ def convert_clang_tidy(raw_text: str, workspace: Path) -> Dict[str, Any]:
         if result["level"] == "error" and contradicts_assertion(result["message"]["text"], path, workspace, sources):
             result["level"] = "warning"
             result["message"]["text"] += " (only if an assertion fails)"
+        elif result["level"] == "error" and leak_of_function_wrapper(result["message"]["text"], path):
+            result["level"] = "warning"
+            result["message"]["text"] += " (memory of std::function or boost::function)"
         if path:
             result["codeFlows"] = [{"threadFlows": [{"locations": [{"location": step} for step in path]}]}]
     return build_sarif("clang-tidy", "https://clang.llvm.org/extra/clang-tidy/", rules, results)
+
+
+def leak_of_function_wrapper(message: str, path: List[Dict[str, Any]]) -> bool:
+    """A leak without a named pointer whose memory was allocated only inside std::function or boost::function."""
+    if message != "Potential memory leak":
+        return False
+    allocations = [step["physicalLocation"]["artifactLocation"]["uri"] for step in path
+                   if ALLOCATED_RE.search(step["message"]["text"])]
+    return bool(allocations) and all(FUNCTION_WRAPPER_RE.search(uri) for uri in allocations)
 
 
 def contradicts_assertion(message: str, path: List[Dict[str, Any]], workspace: Path, sources: Dict[str, List[str]]) -> bool:

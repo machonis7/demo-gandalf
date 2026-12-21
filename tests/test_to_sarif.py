@@ -252,6 +252,20 @@ class NormalizeAndGateTest(unittest.TestCase):
         data = {"runs": [{"results": [second]}]}
         self.assertEqual(to_sarif.filter_report(data, {"a.cpp": {4}}, "lines", False), (1, 0))
 
+    def test_leak_inside_std_function_is_a_warning(self):
+        rule = "[clang-analyzer-cplusplus.NewDeleteLeaks,-warnings-as-errors]"
+        lib = "/sysroot/usr/include/c++/12/bits/std_function.h"
+        text = "".join(f"{where}: {what}\n" for where, what in (
+            (f"{self.dir}/a.cpp:3:5", f"error: Potential memory leak {rule}"),
+            (f"{lib}:198:3", "note: Returned allocated memory"), (f"{self.dir}/a.cpp:3:5", "note: Potential memory leak"),
+            (f"{self.dir}/a.cpp:9:5", f"error: Potential memory leak {rule}"),
+            (f"{self.dir}/a.cpp:7:5", "note: Memory is allocated"), (f"{lib}:198:3", "note: Returned allocated memory"),
+            (f"{self.dir}/a.cpp:12:5", f"error: Potential leak of memory pointed to by 'q' {rule}"),
+            (f"{lib}:198:3", "note: Returned allocated memory")))
+        results = to_sarif.convert_clang_tidy(text, self.dir)["runs"][0]["results"]
+        # Memory allocated in the project's code, or a named pointer, still blocks.
+        self.assertEqual([r["level"] for r in results], ["warning", "error", "error"])
+
     def test_rule_level_override(self):
         normalize = ["normalize", "--report-dir", str(self.dir), "--rule-level", "ruff:^(E|W)=note"]
         def levels():
