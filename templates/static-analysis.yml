@@ -29,4 +29,5 @@ jobs:
     with:
       pull-request: ${{ inputs.pull-request || '' }}
       # Never fail main/nightly runs: they report existing debt, the PR gate prevents new debt.
-      gate-levels: ${{ (github.event_name == 'pull_request' || inputs.pull-request != '') && '' || 'none' }}
+      # Empty for pull requests (.scanner.env or the default); `cond && '' || x` would always give x.
+      gate-levels: ${{ !(github.event_name == 'pull_request' || inputs.pull-request != '') && 'none' || '' }}
